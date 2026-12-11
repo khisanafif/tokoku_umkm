@@ -107,8 +107,9 @@ const ADMIN_NAV_ITEMS: Array<{
   icon: React.ComponentType<{ className?: string }>;
 }> = [
   { id: 'analytics', label: 'Ringkasan', breadcrumb: 'Ringkasan Bisnis', icon: BarChart3 },
-  { id: 'inventory', label: 'Produk, Stok & Cabang', breadcrumb: 'Produk, Stok & Cabang', icon: Boxes },
+  { id: 'pos', label: 'Kasir (POS)', breadcrumb: 'Kasir Fisik', icon: MonitorSmartphone },
   { id: 'whatsapp', label: 'Pesanan & WA', breadcrumb: 'Pesanan, Pelunasan & WA', icon: MessageSquare },
+  { id: 'inventory', label: 'Produk & Stok', breadcrumb: 'Produk, Stok & Cabang', icon: Boxes },
   { id: 'accounting', label: 'Keuangan & Staf', breadcrumb: 'Laporan Keuangan & Akun Staf', icon: BookOpen },
   { id: 'settings', label: 'Pengaturan Toko', breadcrumb: 'Pengaturan Toko & UMKM', icon: Settings },
   {
@@ -117,7 +118,6 @@ const ADMIN_NAV_ITEMS: Array<{
     breadcrumb: 'Google Sheets, Drive & Forms',
     icon: FileSpreadsheet,
   },
-  { id: 'pos', label: 'Kasir (POS)', breadcrumb: 'Kasir Fisik', icon: MonitorSmartphone },
 ];
 
 const STAFF_SESSION_STORAGE_KEY = 'niagaomni_staff_token';
@@ -260,6 +260,12 @@ export default function App() {
   useEffect(() => {
     void refreshBootstrap();
   }, [refreshBootstrap]);
+
+  useEffect(() => {
+    if (typeof document !== 'undefined' && storeSettings.storeName) {
+      document.title = `${storeSettings.storeName} — Belanja Online & Kasir UMKM`;
+    }
+  }, [storeSettings.storeName]);
 
   // Customer Gmail login (basic identity only, zero Workspace permissions)
   const handleCustomerGmailSignIn = async () => {
@@ -1099,25 +1105,28 @@ export default function App() {
       {/* ===================================================================== */}
       {showCustomerStorefront && (
         <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
-          {/* Clean 3-Zone E-Commerce Header */}
-          <header className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200">
+          {/* Clean Modern E-Commerce Header */}
+          <header className="sticky top-0 z-30 bg-white/90 backdrop-blur-md border-b border-slate-200/80 shadow-2xs">
             <div className="max-w-7xl mx-auto h-16 px-3 sm:px-6 lg:px-8 flex items-center justify-between gap-2 sm:gap-4">
               {/* Left: Brand */}
               <button
                 type="button"
                 onClick={() => setStorefrontTab('CATALOG')}
-                className="flex items-center gap-2 text-left min-w-0"
+                className="flex items-center gap-2.5 text-left min-w-0 group"
               >
-                <span className="w-8 h-8 rounded-lg bg-slate-900 text-white flex items-center justify-center shrink-0">
-                  <Store className="w-4 h-4" />
+                <span className="w-9 h-9 rounded-xl bg-gradient-to-br from-teal-600 to-emerald-600 text-white flex items-center justify-center shrink-0 shadow-sm shadow-teal-700/20 group-hover:scale-105 transition-transform">
+                  <Store className="w-4.5 h-4.5" />
                 </span>
-                <span className="text-base sm:text-lg font-bold tracking-tight text-slate-900 truncate">
+                <span className="text-base sm:text-lg font-extrabold tracking-tight text-slate-900 truncate">
                   {storeSettings.storeName}
                 </span>
               </button>
 
-              {/* Center: 3 Simple Storefront Links */}
-              <nav aria-label="Navigasi toko" className="hidden md:flex items-center gap-1">
+              {/* Center: Segmented Pill Storefront Navigation */}
+              <nav
+                aria-label="Navigasi toko"
+                className="hidden md:flex items-center gap-1 p-1 bg-slate-100/90 rounded-full border border-slate-200/60"
+              >
                 {(
                   [
                     { id: 'CATALOG', label: 'Katalog' },
@@ -1131,10 +1140,10 @@ export default function App() {
                       key={item.id}
                       type="button"
                       onClick={() => setStorefrontTab(item.id)}
-                      className={`px-3.5 py-2 text-sm font-medium rounded-md whitespace-nowrap transition-colors ${
+                      className={`px-4 py-1.5 text-sm font-semibold rounded-full whitespace-nowrap transition-all ${
                         active
-                          ? 'text-teal-800 bg-teal-50'
-                          : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                          ? 'text-teal-900 bg-white shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
                       }`}
                     >
                       {item.label}
@@ -1144,18 +1153,18 @@ export default function App() {
               </nav>
 
               {/* Right: PWA Install + Cart + Gmail Customer Login + Quiet Staff Portal Entry */}
-              <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+              <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
                 <PWAInstallButton />
                 <button
                   type="button"
                   onClick={() => setCartOpen(true)}
                   aria-label="Buka keranjang belanja"
-                  className="relative inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 hover:border-slate-300 hover:bg-slate-50 rounded-lg whitespace-nowrap"
+                  className="relative inline-flex items-center gap-1.5 px-3 py-2 text-sm font-semibold text-teal-950 bg-teal-50/80 border border-teal-200 hover:bg-teal-100 rounded-full whitespace-nowrap transition-colors"
                 >
-                  <ShoppingBag className="w-4 h-4 text-slate-700" />
+                  <ShoppingBag className="w-4 h-4 text-teal-700" />
                   <span className="hidden sm:inline">Keranjang</span>
                   {cartCount > 0 && (
-                    <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 text-[11px] font-bold bg-teal-700 text-white rounded-md tabular-nums">
+                    <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 text-[11px] font-bold bg-teal-700 text-white rounded-full tabular-nums">
                       {cartCount}
                     </span>
                   )}
@@ -1528,10 +1537,10 @@ export default function App() {
                     key={item.id}
                     type="button"
                     onClick={() => setAdminNav(item.id)}
-                    className={`w-full flex items-center gap-2.5 px-3 py-2 text-sm font-medium rounded-md transition-colors whitespace-nowrap ${
+                    className={`w-full flex items-center gap-2.5 px-3 py-2.5 text-sm font-medium rounded-xl transition-colors whitespace-nowrap ${
                       active
-                        ? 'bg-teal-50 text-teal-900'
-                        : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                        ? 'bg-teal-50 text-teal-900 font-semibold border border-teal-200/70'
+                        : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900 border border-transparent'
                     }`}
                   >
                     <Icon
