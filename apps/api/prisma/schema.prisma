@@ -1,0 +1,495 @@
+// =============================================================================
+// Tokoku — Single-Tenant Multi-Branch PostgreSQL Schema (Prisma)
+// Optimized for Vercel Serverless + Neon Postgres / Supabase Connection Pooler
+// =============================================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+// -----------------------------------------------------------------------------
+// Enums (Synchronized 1:1 with @tokoku/shared/enums)
+// -----------------------------------------------------------------------------
+
+enum UserRole {
+  ADMIN
+  KASIR
+  RESTOCKER
+  PEMBELI
+}
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+  INACTIVE
+}
+
+enum SalesChannel {
+  ONLINE
+  POS
+  WHATSAPP
+}
+
+enum OrderType {
+  READY_STOCK
+  PRE_ORDER
+}
+
+enum OrderStatus {
+  PENDING
+  PAID
+  PACKED
+  SHIPPED
+  COMPLETED
+  CANCELLED
+  REFUNDED
+}
+
+enum PreOrderPaymentOption {
+  FULL_PAYMENT
+  DOWN_PAYMENT
+}
+
+enum PaymentMethod {
+  CASH
+  QRIS
+  VIRTUAL_ACCOUNT
+  E_WALLET
+  CREDIT_CARD
+  DEBIT_CARD
+  BANK_TRANSFER
+  COD
+}
+
+enum ValuationMethod {
+  FIFO
+  WEIGHTED_AVERAGE
+}
+
+enum AccountType {
+  ASSET
+  LIABILITY
+  EQUITY
+  REVENUE
+  COGS
+  EXPENSE
+}
+
+enum JournalStatus {
+  POSTED
+  REVERSED
+}
+
+enum PriceTierType {
+  RETAIL
+  WHOLESALE
+  MEMBER
+}
+
+// -----------------------------------------------------------------------------
+// Atomic Serverless Store State (Row-Locked via SELECT ... FOR UPDATE)
+// Guarantees zero cold-start data loss & zero multi-instance lost writes on Vercel
+// -----------------------------------------------------------------------------
+
+model StoreState {
+  id        Int      @id @default(1)
+  version   Int      @default(1)
+  data      Json
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("store_state")
+}
+
+// -----------------------------------------------------------------------------
+// Normalized Single-Tenant Multi-Branch Core Tables
+// -----------------------------------------------------------------------------
+
+model StoreSettings {
+  id                    Int      @id @default(1)
+  storeName             String   @map("store_name") @db.VarChar(80)
+  taxEnabled            Boolean  @default(false) @map("tax_enabled")
+  taxName               String   @default("PPN") @map("tax_name") @db.VarChar(32)
+  taxRatePercent        Decimal  @default(11.00) @map("tax_rate_percent") @db.Decimal(5, 2)
+  shippingRatePerKm     Decimal  @default(2500.00) @map("shipping_rate_per_km") @db.Decimal(14, 2)
+  minShippingFee        Decimal  @default(5000.00) @map("min_shipping_fee") @db.Decimal(14, 2)
+  freeShippingRadiusKm  Int      @default(0) @map("free_shipping_radius_km")
+  poPaymentPolicy       String   @default("DP_OR_FULL") @map("po_payment_policy") @db.VarChar(24)
+  poDpPercent           Decimal  @default(30.00) @map("po_dp_percent") @db.Decimal(5, 2)
+  enabledPaymentMethods Json     @map("enabled_payment_methods")
+  enabledPriceTiers     Json     @map("enabled_price_tiers")
+  updatedAt             DateTime @updatedAt @map("updated_at")
+
+  @@map("store_settings")
+}
+
+model Branch {
+  id                 String          @id @db.VarChar(64)
+  code               String          @unique @db.VarChar(32)
+  name               String          @db.VarChar(120)
+  city               String          @db.VarChar(80)
+  address            String          @db.VarChar(300)
+  phone              String          @default("") @db.VarChar(32)
+  whatsappOfficialNo String          @default("") @map("whatsapp_official_no") @db.VarChar(24)
+  latitude           Float           @default(-6.2)
+  longitude          Float           @default(106.8)
+  valuationMethod    ValuationMethod @default(FIFO) @map("valuation_method")
+  googleSheetTabName String          @default("") @map("google_sheet_tab_name") @db.VarChar(80)
+  operatingHours     String          @default("08:00 - 21:00 WIB") @map("operating_hours") @db.VarChar(64)
+  isActive           Boolean         @default(true) @map("is_active")
+  createdAt          DateTime        @default(now()) @map("created_at")
+  updatedAt          DateTime        @updatedAt @map("updated_at")
+
+  staffAccounts  StaffAccount[]
+  branchStocks   BranchStock[]
+  orders         Order[]
+  posShifts      PosShift[]
+  stockMovements StockMovement[]
+  journalEntries JournalEntry[]
+  inquiries      StockInquiry[]
+  auditLogs      AuditLog[]
+
+  @@index([isActive])
+  @@map("branches")
+}
+
+model StaffAccount {
+  id             String     @id @db.VarChar(64)
+  username       String     @unique @db.VarChar(32)
+  fullName       String     @map("full_name") @db.VarChar(80)
+  role           UserRole
+  branchId       String?    @map("branch_id") @db.VarChar(64)
+  whatsappNumber String     @default("") @map("whatsapp_number") @db.VarChar(24)
+  status         UserStatus @default(ACTIVE)
+  passwordSalt   String     @map("password_salt") @db.VarChar(64)
+  passwordHash   String     @map("password_hash") @db.VarChar(160)
+  tokenVersion   Int        @default(1) @map("token_version")
+  createdAt      DateTime   @default(now()) @map("created_at")
+  updatedAt      DateTime   @updatedAt @map("updated_at")
+
+  branch   Branch?        @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  sessions StaffSession[]
+
+  @@index([branchId, role, status])
+  @@map("staff_accounts")
+}
+
+model StaffSession {
+  id        String   @id @db.VarChar(64)
+  accountId String   @map("account_id") @db.VarChar(64)
+  tokenHash String   @unique @map("token_hash") @db.VarChar(64)
+  revoked   Boolean  @default(false)
+  expiresAt DateTime @map("expires_at")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  account StaffAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@index([accountId, revoked])
+  @@index([expiresAt])
+  @@map("staff_sessions")
+}
+
+model ProductVariant {
+  id                   String   @id @db.VarChar(64)
+  productId            String   @map("product_id") @db.VarChar(64)
+  sku                  String   @unique @db.VarChar(64)
+  barcode              String   @db.VarChar(64)
+  factoryBarcode       String?  @map("factory_barcode") @db.VarChar(64)
+  barcodeSource        String   @default("INTERNAL") @map("barcode_source") @db.VarChar(16)
+  imageUrl             String?  @map("image_url") @db.VarChar(500)
+  isActive             Boolean  @default(true) @map("is_active")
+  productName          String   @map("product_name") @db.VarChar(120)
+  category             String   @db.VarChar(64)
+  variantName          String   @map("variant_name") @db.VarChar(80)
+  accentHex            String   @default("#0F766E") @map("accent_hex") @db.VarChar(16)
+  basePrice            Decimal  @map("base_price") @db.Decimal(14, 2)
+  memberPrice          Decimal  @map("member_price") @db.Decimal(14, 2)
+  wholesalePrice       Decimal  @map("wholesale_price") @db.Decimal(14, 2)
+  wholesaleMinQty      Int      @default(5) @map("wholesale_min_qty")
+  defaultCostPrice     Decimal  @map("default_cost_price") @db.Decimal(14, 2)
+  weightGrams          Int      @default(500) @map("weight_grams")
+  lengthCm             Int      @default(15) @map("length_cm")
+  widthCm              Int      @default(15) @map("width_cm")
+  heightCm             Int      @default(15) @map("height_cm")
+  isPreorder           Boolean  @default(false) @map("is_preorder")
+  preorderBatchCode    String?  @map("preorder_batch_code") @db.VarChar(48)
+  preorderMaxQuota     Int?     @map("preorder_max_quota")
+  preorderReservedQty  Int?     @map("preorder_reserved_qty")
+  preorderMinDpPercent Decimal? @map("preorder_min_dp_percent") @db.Decimal(5, 2)
+  poPaymentPolicy      String?  @map("po_payment_policy") @db.VarChar(24)
+  preorderClosesAt     String?  @map("preorder_closes_at") @db.VarChar(32)
+  preorderEstShipDate  String?  @map("preorder_est_ship_date") @db.VarChar(32)
+  createdAt            DateTime @default(now()) @map("created_at")
+  updatedAt            DateTime @updatedAt @map("updated_at")
+
+  branchStocks BranchStock[]
+  orderItems   OrderItem[]
+
+  @@index([isActive, category])
+  @@index([barcode])
+  @@index([factoryBarcode])
+  @@map("product_variants")
+}
+
+model BranchStock {
+  id                String   @id @default(cuid()) @db.VarChar(64)
+  branchId          String   @map("branch_id") @db.VarChar(64)
+  variantId         String   @map("variant_id") @db.VarChar(64)
+  physicalQty       Int      @default(0) @map("physical_qty")
+  lockedQty         Int      @default(0) @map("locked_qty")
+  soldQtyCumulative Int      @default(0) @map("sold_qty_cumulative")
+  reorderPoint      Int      @default(5) @map("reorder_point")
+  binLocation       String   @default("") @map("bin_location") @db.VarChar(32)
+  weightedAvgCost   Decimal  @map("weighted_avg_cost") @db.Decimal(14, 2)
+  version           Int      @default(1)
+  lastSyncedAt      DateTime @default(now()) @map("last_synced_at")
+
+  branch      Branch         @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  variant     ProductVariant @relation(fields: [variantId], references: [id], onDelete: Cascade)
+  fifoBatches FifoBatch[]
+
+  @@unique([branchId, variantId])
+  @@index([branchId])
+  @@map("branch_stocks")
+}
+
+model FifoBatch {
+  id            String   @id @db.VarChar(64)
+  branchStockId String   @map("branch_stock_id") @db.VarChar(64)
+  batchRef      String   @map("batch_ref") @db.VarChar(64)
+  remainingQty  Int      @map("remaining_qty")
+  unitCost      Decimal  @map("unit_cost") @db.Decimal(14, 2)
+  receivedAt    String   @map("received_at") @db.VarChar(32)
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  branchStock BranchStock @relation(fields: [branchStockId], references: [id], onDelete: Cascade)
+
+  @@index([branchStockId, receivedAt])
+  @@map("fifo_batches")
+}
+
+model PosShift {
+  id                String    @id @db.VarChar(64)
+  shiftCode         String    @unique @map("shift_code") @db.VarChar(48)
+  branchId          String    @map("branch_id") @db.VarChar(64)
+  cashierName       String    @map("cashier_name") @db.VarChar(80)
+  status            String    @default("OPEN") @db.VarChar(16)
+  openingCash       Decimal   @map("opening_cash") @db.Decimal(14, 2)
+  totalCashSales    Decimal   @default(0.00) @map("total_cash_sales") @db.Decimal(14, 2)
+  totalNonCashSales Decimal   @default(0.00) @map("total_non_cash_sales") @db.Decimal(14, 2)
+  expectedCash      Decimal   @map("expected_cash") @db.Decimal(14, 2)
+  actualClosingCash Decimal?  @map("actual_closing_cash") @db.Decimal(14, 2)
+  cashVariance      Decimal?  @map("cash_variance") @db.Decimal(14, 2)
+  transactionCount  Int       @default(0) @map("transaction_count")
+  openedAt          DateTime  @default(now()) @map("opened_at")
+  closedAt          DateTime? @map("closed_at")
+
+  branch Branch @relation(fields: [branchId], references: [id], onDelete: Restrict)
+
+  @@index([branchId, status])
+  @@map("pos_shifts")
+}
+
+model Order {
+  id                    String                 @id @db.VarChar(64)
+  orderCode             String                 @unique @map("order_code") @db.VarChar(48)
+  idempotencyKey        String?                @unique @map("idempotency_key") @db.VarChar(100)
+  offlineClientTxId     String?                @unique @map("offline_client_tx_id") @db.VarChar(80)
+  branchId              String                 @map("branch_id") @db.VarChar(64)
+  channel               SalesChannel
+  orderType             OrderType              @map("order_type")
+  status                OrderStatus
+  preorderPaymentOption PreOrderPaymentOption? @map("preorder_payment_option")
+  poRevenueRecognized   Boolean                @default(false) @map("po_revenue_recognized")
+  cancelReason          String?                @map("cancel_reason") @db.VarChar(240)
+  customerName          String                 @map("customer_name") @db.VarChar(120)
+  customerEmail         String?                @map("customer_email") @db.VarChar(160)
+  customerWhatsapp      String                 @default("") @map("customer_whatsapp") @db.VarChar(24)
+  shippingAddress       String                 @default("") @map("shipping_address") @db.VarChar(300)
+  buyerNote             String                 @default("") @map("buyer_note") @db.VarChar(300)
+  deliveryMethod        String?                @map("delivery_method") @db.VarChar(24)
+  distanceKm            Float?                 @map("distance_km")
+  shippingNote          String?                @map("shipping_note") @db.VarChar(160)
+  courierName           String                 @default("") @map("courier_name") @db.VarChar(80)
+  awbNumber             String?                @map("awb_number") @db.VarChar(64)
+  itemsSubtotal         Decimal                @map("items_subtotal") @db.Decimal(14, 2)
+  discountTotal         Decimal                @default(0.00) @map("discount_total") @db.Decimal(14, 2)
+  taxTotal              Decimal                @default(0.00) @map("tax_total") @db.Decimal(14, 2)
+  shippingCost          Decimal                @default(0.00) @map("shipping_cost") @db.Decimal(14, 2)
+  gatewayAdminFee       Decimal                @default(0.00) @map("gateway_admin_fee") @db.Decimal(14, 2)
+  grandTotal            Decimal                @map("grand_total") @db.Decimal(14, 2)
+  paidAmount            Decimal                @map("paid_amount") @db.Decimal(14, 2)
+  remainingBalance      Decimal                @map("remaining_balance") @db.Decimal(14, 2)
+  totalCogs             Decimal                @map("total_cogs") @db.Decimal(14, 2)
+  createdAt             DateTime               @default(now()) @map("created_at")
+  updatedAt             DateTime               @updatedAt @map("updated_at")
+
+  branch   Branch      @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  items    OrderItem[]
+  payments Payment[]
+
+  @@index([branchId, status, createdAt])
+  @@index([customerEmail])
+  @@map("orders")
+}
+
+model OrderItem {
+  id               String  @id @default(cuid()) @db.VarChar(64)
+  orderId          String  @map("order_id") @db.VarChar(64)
+  variantId        String  @map("variant_id") @db.VarChar(64)
+  sku              String  @db.VarChar(64)
+  productName      String  @map("product_name") @db.VarChar(120)
+  variantName      String  @map("variant_name") @db.VarChar(80)
+  binLocation      String  @default("") @map("bin_location") @db.VarChar(32)
+  isPreorder       Boolean @default(false) @map("is_preorder")
+  qty              Int
+  unitPrice        Decimal @map("unit_price") @db.Decimal(14, 2)
+  lineSubtotal     Decimal @map("line_subtotal") @db.Decimal(14, 2)
+  unitCogs         Decimal @map("unit_cogs") @db.Decimal(14, 2)
+  lineCogs         Decimal @map("line_cogs") @db.Decimal(14, 2)
+  weightGramsTotal Int     @default(0) @map("weight_grams_total")
+
+  order   Order          @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  variant ProductVariant @relation(fields: [variantId], references: [id], onDelete: Restrict)
+
+  @@index([orderId])
+  @@map("order_items")
+}
+
+model Payment {
+  id             String        @id @default(cuid()) @db.VarChar(64)
+  orderId        String        @map("order_id") @db.VarChar(64)
+  method         PaymentMethod
+  amount         Decimal       @db.Decimal(14, 2)
+  gatewayFee     Decimal       @default(0.00) @map("gateway_fee") @db.Decimal(14, 2)
+  idempotencyKey String        @map("idempotency_key") @db.VarChar(100)
+  createdAt      DateTime      @default(now()) @map("created_at")
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([orderId])
+  @@map("payments")
+}
+
+model StockMovement {
+  id           String   @id @db.VarChar(64)
+  branchId     String   @map("branch_id") @db.VarChar(64)
+  sku          String   @db.VarChar(64)
+  productName  String   @map("product_name") @db.VarChar(120)
+  movementType String   @map("movement_type") @db.VarChar(48)
+  qtyDelta     Int      @map("qty_delta")
+  qtyAfter     Int      @map("qty_after")
+  unitCost     Decimal  @map("unit_cost") @db.Decimal(14, 2)
+  notes        String   @default("") @db.VarChar(300)
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  branch Branch @relation(fields: [branchId], references: [id], onDelete: Restrict)
+
+  @@index([branchId, createdAt])
+  @@index([sku])
+  @@map("stock_movements")
+}
+
+model JournalEntry {
+  id            String        @id @db.VarChar(64)
+  journalNumber String        @unique @map("journal_number") @db.VarChar(48)
+  branchId      String        @map("branch_id") @db.VarChar(64)
+  entryDate     String        @map("entry_date") @db.VarChar(32)
+  description   String        @db.VarChar(255)
+  referenceType String        @map("reference_type") @db.VarChar(48)
+  referenceId   String        @map("reference_id") @db.VarChar(64)
+  status        JournalStatus @default(POSTED)
+  reversalOfId  String?       @map("reversal_of_id") @db.VarChar(64)
+  totalDebit    Decimal       @map("total_debit") @db.Decimal(14, 2)
+  totalCredit   Decimal       @map("total_credit") @db.Decimal(14, 2)
+  createdAt     DateTime      @default(now()) @map("created_at")
+
+  branch Branch        @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  lines  JournalLine[]
+
+  @@index([branchId, entryDate])
+  @@map("journal_entries")
+}
+
+model JournalLine {
+  id             String      @id @default(cuid()) @db.VarChar(64)
+  journalEntryId String      @map("journal_entry_id") @db.VarChar(64)
+  accountCode    String      @map("account_code") @db.VarChar(16)
+  accountName    String      @map("account_name") @db.VarChar(100)
+  accountType    AccountType @map("account_type")
+  debit          Decimal     @db.Decimal(14, 2)
+  credit         Decimal     @db.Decimal(14, 2)
+  memo           String      @default("") @db.VarChar(255)
+
+  journalEntry JournalEntry @relation(fields: [journalEntryId], references: [id], onDelete: Cascade)
+
+  @@index([journalEntryId])
+  @@index([accountCode])
+  @@map("journal_lines")
+}
+
+model MessageTemplate {
+  id           String   @id @db.VarChar(64)
+  code         String   @unique @db.VarChar(64)
+  name         String   @db.VarChar(120)
+  eventType    String   @map("event_type") @db.VarChar(48)
+  bodyTemplate String   @map("body_template") @db.Text
+  isActive     Boolean  @default(true) @map("is_active")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  @@map("message_templates")
+}
+
+model StockInquiry {
+  id            String   @id @db.VarChar(64)
+  ticketCode    String   @unique @map("ticket_code") @db.VarChar(48)
+  branchId      String   @map("branch_id") @db.VarChar(64)
+  sku           String   @db.VarChar(64)
+  productName   String   @map("product_name") @db.VarChar(120)
+  buyerName     String   @map("buyer_name") @db.VarChar(120)
+  restockerName String   @map("restocker_name") @db.VarChar(120)
+  status        String   @default("OPEN") @db.VarChar(16)
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  branch   Branch           @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  messages InquiryMessage[]
+
+  @@index([branchId, status])
+  @@map("stock_inquiries")
+}
+
+model InquiryMessage {
+  id          String   @id @db.VarChar(64)
+  inquiryId   String   @map("inquiry_id") @db.VarChar(64)
+  senderType  String   @map("sender_type") @db.VarChar(24)
+  senderLabel String   @map("sender_label") @db.VarChar(120)
+  body        String   @db.VarChar(600)
+  timestamp   DateTime @default(now())
+
+  inquiry StockInquiry @relation(fields: [inquiryId], references: [id], onDelete: Cascade)
+
+  @@index([inquiryId, timestamp])
+  @@map("inquiry_messages")
+}
+
+model AuditLog {
+  id         String   @id @db.VarChar(64)
+  branchId   String?  @map("branch_id") @db.VarChar(64)
+  actorName  String   @map("actor_name") @db.VarChar(120)
+  actorRole  UserRole @map("actor_role")
+  action     String   @db.VarChar(100)
+  entityType String   @map("entity_type") @db.VarChar(64)
+  entityId   String   @map("entity_id") @db.VarChar(64)
+  summary    String   @db.VarChar(500)
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  branch Branch? @relation(fields: [branchId], references: [id], onDelete: SetNull)
+
+  @@index([branchId, createdAt])
+  @@map("audit_logs")
+}

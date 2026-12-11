@@ -1,0 +1,23 @@
+{
+  "name": "@tokoku/shared",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./decimal": "./src/decimal.ts",
+    "./enums": "./src/enums.ts",
+    "./types": "./src/types/omnichannel.ts",
+    "./engine": "./src/utils/omnichannelEngine.ts",
+    "./barcode": "./src/utils/barcodeEncoder.ts",
+    "./analytics": "./src/utils/analyticsMetrics.ts",
+    "./financial": "./src/utils/financialReports.ts",
+    "./seed": "./src/data/seedData.ts"
+  },
+  "scripts": {
+    "lint": "tsc --noEmit",
+    "test": "node --import tsx --test src/utils/*.test.ts"
+  }
+}

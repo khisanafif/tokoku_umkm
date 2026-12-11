@@ -1,0 +1,26 @@
+{
+  "name": "tokoku-monorepo",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev:api": "npm --workspace @tokoku/api run dev",
+    "dev:web": "npm --workspace @tokoku/web run dev",
+    "build": "npm --workspace @tokoku/api run build && npm --workspace @tokoku/web run build",
+    "build:api": "npm --workspace @tokoku/api run build",
+    "build:web": "npm --workspace @tokoku/web run build",
+    "test": "npm --workspace @tokoku/shared run test && npm --workspace @tokoku/api run test && npm --workspace @tokoku/web run test",
+    "lint": "npm --workspace @tokoku/shared run lint && npm --workspace @tokoku/api run lint && npm --workspace @tokoku/web run lint",
+    "db:generate": "npm --workspace @tokoku/api run db:generate",
+    "db:push": "npm --workspace @tokoku/api run db:push",
+    "db:migrate": "npm --workspace @tokoku/api run db:migrate"
+  },
+  "devDependencies": {
+    "tsx": "^4.19.3",
+    "typescript": "^5.7.3"
+  }
+}

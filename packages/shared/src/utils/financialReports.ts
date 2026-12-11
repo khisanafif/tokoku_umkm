@@ -1,0 +1,295 @@
+import { AccountType } from '../enums';
+import {
+  decAdd,
+  decCompare,
+  decSub,
+  type DecimalStr,
+} from '../decimal';
+import type { JournalEntryItem } from '../types/omnichannel';
+
+export interface TrialBalanceRow {
+  accountCode: string;
+  accountName: string;
+  accountType: AccountType;
+  totalDebit: DecimalStr;
+  totalCredit: DecimalStr;
+  netBalance: DecimalStr;
+}
+
+export interface TrialBalanceReport {
+  rows: TrialBalanceRow[];
+  totalDebit: DecimalStr;
+  totalCredit: DecimalStr;
+  isBalanced: boolean;
+}
+
+export interface IncomeStatementReport {
+  salesRevenue: DecimalStr;
+  shippingRevenue: DecimalStr;
+  otherRevenue: DecimalStr;
+  totalRevenue: DecimalStr;
+  cogsExpense: DecimalStr;
+  grossProfit: DecimalStr;
+  gatewayFeeExpense: DecimalStr;
+  inventoryLossExpense: DecimalStr;
+  otherExpense: DecimalStr;
+  totalOperatingExpense: DecimalStr;
+  netProfit: DecimalStr;
+}
+
+export interface BalanceSheetSummary {
+  cashAndBank: DecimalStr;
+  codReceivable: DecimalStr;
+  inventoryAsset: DecimalStr;
+  totalAssets: DecimalStr;
+  taxPayable: DecimalStr;
+  preorderUnearnedLiability: DecimalStr;
+  otherLiability: DecimalStr;
+  totalLiabilities: DecimalStr;
+  netPosition: DecimalStr;
+}
+
+/**
+ * Computes debit, credit, and normal-side net balance for every COA account across journals.
+ * Note: Reversal entries are posted as standard opposing journals, so summing all journal
+ * lines naturally nets out reversed transactions without losing audit trail.
+ */
+export function buildTrialBalance(journals: JournalEntryItem[]): TrialBalanceReport {
+  const map = new Map<string, TrialBalanceRow>();
+  let totalDebit: DecimalStr = '0.00';
+  let totalCredit: DecimalStr = '0.00';
+
+  for (const j of journals) {
+    for (const line of j.lines) {
+      const existing = map.get(line.accountCode) ?? {
+        accountCode: line.accountCode,
+        accountName: line.accountName,
+        accountType: line.accountType,
+        totalDebit: '0.00',
+        totalCredit: '0.00',
+        netBalance: '0.00',
+      };
+      existing.totalDebit = decAdd(existing.totalDebit, line.debit);
+      existing.totalCredit = decAdd(existing.totalCredit, line.credit);
+      totalDebit = decAdd(totalDebit, line.debit);
+      totalCredit = decAdd(totalCredit, line.credit);
+      map.set(line.accountCode, existing);
+    }
+  }
+
+  const rows = Array.from(map.values())
+    .map((row) => {
+      // Normal balance: ASSET, EXPENSE, and COGS are debit-normal; LIABILITY, EQUITY, REVENUE are credit-normal
+      const isDebitNormal =
+        row.accountType === AccountType.ASSET ||
+        row.accountType === AccountType.EXPENSE ||
+        row.accountType === AccountType.COGS;
+      return {
+        ...row,
+        netBalance: isDebitNormal
+          ? decSub(row.totalDebit, row.totalCredit)
+          : decSub(row.totalCredit, row.totalDebit),
+      };
+    })
+    .sort((a, b) => a.accountCode.localeCompare(b.accountCode));
+
+  return {
+    rows,
+    totalDebit,
+    totalCredit,
+    isBalanced: decCompare(totalDebit, totalCredit) === 0,
+  };
+}
+
+/**
+ * Builds an accrual-basis Profit & Loss (Laporan Laba Rugi) directly from the General Ledger.
+ */
+export function buildIncomeStatement(journals: JournalEntryItem[]): IncomeStatementReport {
+  const tb = buildTrialBalance(journals);
+  const byCode = new Map(tb.rows.map((r) => [r.accountCode, r]));
+
+  const netOf = (code: string): DecimalStr => byCode.get(code)?.netBalance ?? '0.00';
+
+  const salesRevenue = netOf('4101');
+  const shippingRevenue = netOf('4102');
+
+  let otherRevenue: DecimalStr = '0.00';
+  let otherExpense: DecimalStr = '0.00';
+
+  for (const row of tb.rows) {
+    if (
+      row.accountType === AccountType.REVENUE &&
+      row.accountCode !== '4101' &&
+      row.accountCode !== '4102'
+    ) {
+      otherRevenue = decAdd(otherRevenue, row.netBalance);
+    }
+    if (
+      row.accountType === AccountType.EXPENSE &&
+      row.accountCode !== '5101' &&
+      row.accountCode !== '5102' &&
+      row.accountCode !== '6102'
+    ) {
+      otherExpense = decAdd(otherExpense, row.netBalance);
+    }
+  }
+
+  const totalRevenue = decAdd(decAdd(salesRevenue, shippingRevenue), otherRevenue);
+  const cogsExpense = netOf('5101');
+  const grossProfit = decSub(totalRevenue, cogsExpense);
+
+  const gatewayFeeExpense = netOf('6102');
+  const inventoryLossExpense = netOf('5102');
+  const totalOperatingExpense = decAdd(
+    decAdd(gatewayFeeExpense, inventoryLossExpense),
+    otherExpense
+  );
+
+  const netProfit = decSub(grossProfit, totalOperatingExpense);
+
+  return {
+    salesRevenue,
+    shippingRevenue,
+    otherRevenue,
+    totalRevenue,
+    cogsExpense,
+    grossProfit,
+    gatewayFeeExpense,
+    inventoryLossExpense,
+    otherExpense,
+    totalOperatingExpense,
+    netProfit,
+  };
+}
+
+/**
+ * Summarizes Asset & Liability positions from the General Ledger.
+ */
+export function buildBalanceSheetSummary(journals: JournalEntryItem[]): BalanceSheetSummary {
+  const tb = buildTrialBalance(journals);
+  const byCode = new Map(tb.rows.map((r) => [r.accountCode, r]));
+  const netOf = (code: string): DecimalStr => byCode.get(code)?.netBalance ?? '0.00';
+
+  const cashAndBank = decAdd(netOf('1101'), netOf('1102'));
+  const codReceivable = netOf('1103');
+  const inventoryAsset = netOf('1201');
+
+  let totalAssets: DecimalStr = '0.00';
+  let totalLiabilities: DecimalStr = '0.00';
+  let otherLiability: DecimalStr = '0.00';
+
+  for (const row of tb.rows) {
+    if (row.accountType === AccountType.ASSET) {
+      totalAssets = decAdd(totalAssets, row.netBalance);
+    } else if (row.accountType === AccountType.LIABILITY) {
+      totalLiabilities = decAdd(totalLiabilities, row.netBalance);
+      if (row.accountCode !== '2102' && row.accountCode !== '2103') {
+        otherLiability = decAdd(otherLiability, row.netBalance);
+      }
+    }
+  }
+
+  const taxPayable = netOf('2102');
+  const preorderUnearnedLiability = netOf('2103');
+  const netPosition = decSub(totalAssets, totalLiabilities);
+
+  return {
+    cashAndBank,
+    codReceivable,
+    inventoryAsset,
+    totalAssets,
+    taxPayable,
+    preorderUnearnedLiability,
+    otherLiability,
+    totalLiabilities,
+    netPosition,
+  };
+}
+
+function escapeCsvCell(value: string | number): string {
+  const raw = String(value);
+  const safe = /^[=+\-@]/.test(raw) ? `'${raw}` : raw;
+  if (safe.includes(',') || safe.includes('"') || safe.includes('\n') || safe.includes('\r')) {
+    return `"${safe.replace(/"/g, '""')}"`;
+  }
+  return safe;
+}
+
+export function buildTrialBalanceCsv(report: TrialBalanceReport): string {
+  const header = ['Kode Akun', 'Nama Akun', 'Tipe', 'Total Debit', 'Total Kredit', 'Saldo Normal'];
+  const lines = [
+    header.map(escapeCsvCell).join(','),
+    ...report.rows.map((r) =>
+      [
+        r.accountCode,
+        r.accountName,
+        r.accountType,
+        r.totalDebit,
+        r.totalCredit,
+        r.netBalance,
+      ]
+        .map(escapeCsvCell)
+        .join(',')
+    ),
+    ['TOTAL', '', '', report.totalDebit, report.totalCredit, ''].map(escapeCsvCell).join(','),
+  ];
+  return lines.join('\n');
+}
+
+export function buildIncomeStatementCsv(report: IncomeStatementReport, scopeLabel: string): string {
+  const rows: Array<[string, string]> = [
+    ['Laporan Laba Rugi', scopeLabel],
+    ['Pos Keuangan', 'Nominal (IDR)'],
+    ['Pendapatan Penjualan (4101)', report.salesRevenue],
+    ['Pendapatan Ongkir Kurir Toko (4102)', report.shippingRevenue],
+    ['Pendapatan Lainnya', report.otherRevenue],
+    ['Total Pendapatan', report.totalRevenue],
+    ['Harga Pokok Penjualan / HPP (5101)', report.cogsExpense],
+    ['Laba Kotor', report.grossProfit],
+    ['Beban Admin Payment Gateway (6102)', report.gatewayFeeExpense],
+    ['Beban Selisih / Susut Stok (5102)', report.inventoryLossExpense],
+    ['Beban Operasional Lainnya', report.otherExpense],
+    ['Total Beban Operasional', report.totalOperatingExpense],
+    ['Laba Bersih', report.netProfit],
+  ];
+  return rows.map((r) => r.map(escapeCsvCell).join(',')).join('\n');
+}
+
+export function buildJournalCsv(journals: JournalEntryItem[]): string {
+  const header = [
+    'Nomor Jurnal',
+    'Tanggal',
+    'Cabang',
+    'Referensi',
+    'Status',
+    'Deskripsi',
+    'Kode Akun',
+    'Nama Akun',
+    'Memo',
+    'Debit',
+    'Kredit',
+  ];
+  const lines = [header.map(escapeCsvCell).join(',')];
+  for (const j of journals) {
+    for (const l of j.lines) {
+      lines.push(
+        [
+          j.journalNumber,
+          j.entryDate,
+          j.branchName,
+          `${j.referenceType}/${j.referenceId}`,
+          j.status,
+          j.description,
+          l.accountCode,
+          l.accountName,
+          l.memo,
+          l.debit,
+          l.credit,
+        ]
+          .map(escapeCsvCell)
+          .join(',')
+      );
+    }
+  }
+  return lines.join('\n');
+}

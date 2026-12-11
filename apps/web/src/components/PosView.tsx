@@ -1,0 +1,1484 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Barcode,
+  CloudOff,
+  Loader2,
+  Minus,
+  Plus,
+  Printer,
+  RefreshCw,
+  Search,
+  ShoppingBag,
+  Store,
+  Tag,
+  Trash2,
+  Truck,
+  Wifi,
+  X,
+} from 'lucide-react';
+import {
+  OrderStatus,
+  OrderType,
+  PaymentMethod,
+  PriceTierType,
+  SalesChannel,
+} from '@tokoku/shared/enums';
+import {
+  decAdd,
+  decCompare,
+  decMulInt,
+  decSub,
+  decSum,
+  formatIDR,
+  type DecimalStr,
+} from '@tokoku/shared/decimal';
+import {
+  calculateFifoCogs,
+  calculateGatewayFee,
+  calculateOptionalTax,
+  DEFAULT_STORE_SETTINGS,
+  isPaymentMethodEnabled,
+  resolveUnitPrice,
+} from '@tokoku/shared/engine';
+import {
+  matchScannedVariant,
+  resolveEffectiveBarcode,
+  searchPosVariants,
+  type BarcodeSourceType,
+  type PosSearchField,
+} from '@tokoku/shared/barcode';
+import { posDb, type OfflinePosQueueRecord } from '../lib/posDb';
+import { OrderReceiptModal } from './OrderReceiptModal';
+import { ProductLabelModal } from './ProductLabelModal';
+import type {
+  BranchItem,
+  BranchStockItem,
+  DeliveryMethod,
+  OrderItemRecord,
+  OrderLineItem,
+  PosShiftItem,
+  ProductVariantItem,
+  StoreSettings,
+} from '@tokoku/shared/types';
+
+interface PosViewProps {
+  branch: BranchItem;
+  variants: ProductVariantItem[];
+  stocks: BranchStockItem[];
+  shifts: PosShiftItem[];
+  storeSettings?: StoreSettings;
+  cashierDefaultName?: string;
+  onOpenShift: (branchId: string, cashierName: string, openingCash: string) => Promise<void> | void;
+  onCloseShift: (shiftId: string, actualClosingCash: string) => Promise<void> | void;
+  onCompletePosOrder: (order: OrderItemRecord, shiftId: string) => void;
+  onSubmitPosTransaction?: (payload: {
+    branchId: string;
+    posShiftId: string;
+    offlineClientTxId?: string;
+    deliveryMethod?: DeliveryMethod;
+    manualShippingCost?: string;
+    shippingNote?: string;
+    discountTotal?: string;
+    items: Array<{ variantId: string; qty: number; tierType?: PriceTierType }>;
+    payments: Array<{ method: PaymentMethod; amount: string; idempotencyKey?: string }>;
+    createdAt?: string;
+  }) => Promise<OrderItemRecord>;
+  onSyncOfflineBatch?: (
+    records: OfflinePosQueueRecord[],
+    shiftId: string
+  ) => Promise<{ syncedIds: string[]; failedCount: number }>;
+  onUpdateVariantBarcode: (
+    variantId: string,
+    payload: {
+      factoryBarcode?: string;
+      barcode?: string;
+      barcodeSource: BarcodeSourceType;
+    }
+  ) => void;
+}
+
+function createUniquePosTxCode(branchCode: string): string {
+  const prefix = branchCode.replace(/[^A-Z0-9]/gi, '').toUpperCase().slice(0, 3) || 'POS';
+  const uuidPart =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().replace(/-/g, '').slice(0, 10).toUpperCase()
+      : `${Date.now().toString(36).toUpperCase()}${Math.floor(1000 + Math.random() * 8999)}`;
+  return `POS-${prefix}-${uuidPart}`;
+}
+
+export function PosView({
+  branch,
+  variants,
+  stocks,
+  shifts,
+  storeSettings = DEFAULT_STORE_SETTINGS,
+  cashierDefaultName = '',
+  onOpenShift,
+  onCloseShift,
+  onCompletePosOrder,
+  onSubmitPosTransaction,
+  onSyncOfflineBatch,
+  onUpdateVariantBarcode,
+}: PosViewProps) {
+  const [inputMode, setInputMode] = useState<'scan' | 'search'>('scan');
+  const [barcodeInput, setBarcodeInput] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchField, setSearchField] = useState<PosSearchField>('ALL');
+  const [lastScanNotice, setLastScanNotice] = useState<string | null>(null);
+  const [labelModalOpen, setLabelModalOpen] = useState(false);
+  const [labelVariantId, setLabelVariantId] = useState<string | null>(null);
+  const [receiptModalOpen, setReceiptModalOpen] = useState(false);
+  const barcodeInputRef = useRef<HTMLInputElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const receiptSectionRef = useRef<HTMLDivElement | null>(null);
+  const [cart, setCart] = useState<Array<{ variantId: string; qty: number }>>([]);
+  const [posPriceTier, setPosPriceTier] = useState<PriceTierType>(PriceTierType.RETAIL);
+  const [cartTxCode, setCartTxCode] = useState<string>(() => createUniquePosTxCode(branch.code));
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [cashierName, setCashierName] = useState(cashierDefaultName || 'Kasir Cabang');
+  const [openingCashInput, setOpeningCashInput] = useState('500000');
+  const [closingCashInput, setClosingCashInput] = useState('');
+  const [discountInput, setDiscountInput] = useState('');
+  const [cashSplitInput, setCashSplitInput] = useState('');
+  const [secondaryMethod, setSecondaryMethod] = useState<PaymentMethod>(PaymentMethod.QRIS);
+  const [deliveryMode, setDeliveryMode] = useState<'PICKUP' | 'STORE_COURIER'>('PICKUP');
+  const [manualShippingInput, setManualShippingInput] = useState('');
+  const [shippingNoteInput, setShippingNoteInput] = useState('');
+  const [isOfflineMode, setIsOfflineMode] = useState(false);
+  const [offlineQueue, setOfflineQueue] = useState<OfflinePosQueueRecord[]>([]);
+  const [lastReceipt, setLastReceipt] = useState<OrderItemRecord | null>(null);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [posError, setPosError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (cashierDefaultName) {
+      setCashierName(cashierDefaultName);
+    }
+  }, [cashierDefaultName]);
+
+  useEffect(() => {
+    if (cart.length === 0) {
+      setCartTxCode(createUniquePosTxCode(branch.code));
+    }
+  }, [cart.length, branch.code]);
+
+  // Keep selected price tier valid when store settings toggle tiers
+  useEffect(() => {
+    if (posPriceTier === PriceTierType.MEMBER && !storeSettings.enabledPriceTiers.MEMBER) {
+      setPosPriceTier(PriceTierType.RETAIL);
+    } else if (
+      posPriceTier === PriceTierType.WHOLESALE &&
+      !storeSettings.enabledPriceTiers.WHOLESALE
+    ) {
+      setPosPriceTier(PriceTierType.RETAIL);
+    }
+  }, [posPriceTier, storeSettings.enabledPriceTiers]);
+
+  const availableNonCashMethods = useMemo(() => {
+    const candidates = [
+      { value: PaymentMethod.QRIS, label: 'QRIS Dinamis' },
+      { value: PaymentMethod.DEBIT_CARD, label: 'Kartu Debit' },
+      { value: PaymentMethod.CREDIT_CARD, label: 'Kartu Kredit' },
+      { value: PaymentMethod.BANK_TRANSFER, label: 'Transfer Bank' },
+      { value: PaymentMethod.E_WALLET, label: 'E-Wallet' },
+    ];
+    const filtered = candidates.filter((c) => isPaymentMethodEnabled(c.value, storeSettings));
+    return filtered.length > 0 ? filtered : [candidates[0]];
+  }, [storeSettings]);
+
+  useEffect(() => {
+    if (!availableNonCashMethods.some((m) => m.value === secondaryMethod)) {
+      setSecondaryMethod(availableNonCashMethods[0].value);
+    }
+  }, [availableNonCashMethods, secondaryMethod]);
+
+  const activeShift = useMemo(
+    () => shifts.find((s) => s.branchId === branch.id && s.status === 'OPEN') ?? null,
+    [shifts, branch.id]
+  );
+
+  const readyVariants = useMemo(
+    () => variants.filter((v) => !v.isPreorder && v.isActive !== false),
+    [variants]
+  );
+
+  const getBranchAvailableStock = (variantId: string): number => {
+    const st = stocks.find((s) => s.branchId === branch.id && s.variantId === variantId);
+    return Math.max(0, (st?.physicalQty ?? 0) - (st?.lockedQty ?? 0));
+  };
+
+  const loadOfflineQueue = async (targetBranchId = branch.id) => {
+    try {
+      const pending = await posDb.offlineQueue
+        .where('synced')
+        .equals(0)
+        .filter((rec) => rec.branchId === targetBranchId)
+        .toArray();
+      setOfflineQueue(pending);
+    } catch {
+      // IndexedDB unavailable fallback
+    }
+  };
+
+  useEffect(() => {
+    void loadOfflineQueue(branch.id);
+  }, [branch.id]);
+
+  const cartLines = useMemo(() => {
+    return cart
+      .map((item) => {
+        const variant = variants.find((v) => v.id === item.variantId);
+        if (!variant) return null;
+        const unitPrice = resolveUnitPrice(
+          variant,
+          item.qty,
+          posPriceTier,
+          storeSettings.enabledPriceTiers
+        );
+        return {
+          ...item,
+          variant,
+          unitPrice,
+          lineSubtotal: decMulInt(unitPrice, item.qty),
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+  }, [cart, variants, posPriceTier, storeSettings.enabledPriceTiers]);
+
+  const subtotal = useMemo(
+    () => decSum(cartLines.map((l) => l.lineSubtotal)),
+    [cartLines]
+  );
+  const discountTotal = useMemo<DecimalStr>(() => {
+    const num = Number(discountInput.replace(/[^0-9]/g, ''));
+    if (!discountInput.trim() || Number.isNaN(num) || num <= 0) return '0.00';
+    const clamped = Math.min(num, Number(subtotal));
+    return clamped.toFixed(2);
+  }, [discountInput, subtotal]);
+  const taxableBase = useMemo(
+    () => decSub(subtotal, discountTotal),
+    [subtotal, discountTotal]
+  );
+  const tax = useMemo(
+    () => calculateOptionalTax(taxableBase, storeSettings),
+    [taxableBase, storeSettings]
+  );
+  const shippingCost = useMemo<DecimalStr>(() => {
+    if (deliveryMode !== 'STORE_COURIER') return '0.00';
+    const numeric = Number(manualShippingInput.replace(/[^0-9]/g, ''));
+    if (!manualShippingInput.trim() || Number.isNaN(numeric) || numeric <= 0) return '0.00';
+    return numeric.toFixed(2);
+  }, [deliveryMode, manualShippingInput]);
+  const grandTotal = useMemo(
+    () => decAdd(decAdd(taxableBase, tax), shippingCost),
+    [taxableBase, tax, shippingCost]
+  );
+
+  const cashReceivedAmount = useMemo<DecimalStr>(() => {
+    const cashEnabled = isPaymentMethodEnabled(PaymentMethod.CASH, storeSettings);
+    if (!cashEnabled) return '0.00';
+    const num = Number(cashSplitInput.replace(/[^0-9]/g, ''));
+    if (!cashSplitInput.trim() || Number.isNaN(num)) return grandTotal;
+    return Math.max(0, num).toFixed(2);
+  }, [cashSplitInput, grandTotal, storeSettings]);
+
+  const normalizedCashSplit = useMemo(() => {
+    const cashEnabled = isPaymentMethodEnabled(PaymentMethod.CASH, storeSettings);
+    if (!cashEnabled) return '0.00';
+    const num = Number(cashSplitInput.replace(/[^0-9]/g, ''));
+    if (!cashSplitInput.trim() || Number.isNaN(num)) return grandTotal;
+    const clamped = Math.min(num, Number(grandTotal));
+    return clamped.toFixed(2);
+  }, [cashSplitInput, grandTotal, storeSettings]);
+
+  const cashChange = useMemo<DecimalStr>(() => {
+    const diff = decSub(cashReceivedAmount, grandTotal);
+    return decCompare(diff, '0.00') > 0 ? diff : '0.00';
+  }, [cashReceivedAmount, grandTotal]);
+
+  const nonCashRemainder = useMemo(() => {
+    const diff = decSub(grandTotal, normalizedCashSplit);
+    return decCompare(diff, '0.00') > 0 ? diff : '0.00';
+  }, [grandTotal, normalizedCashSplit]);
+
+  const addVariantToPosCart = (variantId: string) => {
+    setPosError(null);
+    setStatusMessage(null);
+    const available = getBranchAvailableStock(variantId);
+    const variant = variants.find((v) => v.id === variantId);
+    const currentInCart = cart.find((i) => i.variantId === variantId)?.qty ?? 0;
+    if (available <= 0 || currentInCart + 1 > available) {
+      setPosError(
+        `Stok ${variant?.productName ?? variantId} di ${branch.name} tidak mencukupi (tersedia ${available} unit).`
+      );
+      return;
+    }
+    setCart((prev) => {
+      const exists = prev.find((i) => i.variantId === variantId);
+      if (exists) {
+        return prev.map((i) =>
+          i.variantId === variantId ? { ...i, qty: i.qty + 1 } : i
+        );
+      }
+      return [...prev, { variantId, qty: 1 }];
+    });
+  };
+
+  const filteredReadyVariants = useMemo(() => {
+    if (inputMode !== 'search' || !searchQuery.trim()) return readyVariants;
+    return searchPosVariants(readyVariants, searchQuery, searchField);
+  }, [readyVariants, inputMode, searchQuery, searchField]);
+
+  const handleSwitchInputMode = (nextMode: 'scan' | 'search') => {
+    setInputMode(nextMode);
+    setPosError(null);
+    window.setTimeout(() => {
+      if (nextMode === 'scan') {
+        barcodeInputRef.current?.focus();
+      } else {
+        searchInputRef.current?.focus();
+      }
+    }, 30);
+  };
+
+  const openLabelModalFor = (variantId?: string) => {
+    setLabelVariantId(variantId ?? readyVariants[0]?.id ?? variants[0]?.id ?? null);
+    setLabelModalOpen(true);
+  };
+
+  const handleBarcodeSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const raw = barcodeInput.trim();
+    if (!raw) return;
+
+    const matched = matchScannedVariant(readyVariants, raw);
+    if (!matched) {
+      setPosError(
+        `Kode "${raw}" tidak cocok dengan barcode pabrik, barcode toko, SKU, atau ID produk Ready-Stock.`
+      );
+      setLastScanNotice(null);
+      return;
+    }
+
+    addVariantToPosCart(matched.variant.id);
+    const sourceText =
+      matched.matchedBy === 'FACTORY_BARCODE'
+        ? 'Barcode Pabrik'
+        : matched.matchedBy === 'INTERNAL_BARCODE'
+          ? 'Barcode Toko (Internal)'
+          : matched.matchedBy === 'SKU'
+            ? 'SKU'
+            : 'ID Produk';
+    setLastScanNotice(
+      `Berhasil scan (${sourceText}): ${matched.variant.productName} [${matched.variant.productId} · ${matched.variant.sku}]`
+    );
+    setBarcodeInput('');
+    barcodeInputRef.current?.focus();
+  };
+
+  const handleSearchSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (filteredReadyVariants.length === 0) {
+      setPosError(`Tidak ditemukan produk untuk pencarian "${searchQuery}".`);
+      return;
+    }
+    const first = filteredReadyVariants[0];
+    addVariantToPosCart(first.id);
+    setStatusMessage(
+      `Ditambahkan ke keranjang dari pencarian: ${first.productName} (${first.productId} · ${first.sku}).`
+    );
+  };
+
+  const handleAdjustCartQty = (variantId: string, delta: number) => {
+    setPosError(null);
+    if (delta > 0) {
+      const available = getBranchAvailableStock(variantId);
+      const currentQty = cart.find((i) => i.variantId === variantId)?.qty ?? 0;
+      if (currentQty + delta > available) {
+        const variant = variants.find((v) => v.id === variantId);
+        setPosError(
+          `Stok ${variant?.productName ?? variantId} di ${branch.name} tersisa ${available} unit.`
+        );
+        return;
+      }
+    }
+    setCart((prev) =>
+      prev
+        .map((item) =>
+          item.variantId === variantId ? { ...item, qty: item.qty + delta } : item
+        )
+        .filter((item) => item.qty > 0)
+    );
+  };
+
+  const handleOpenShiftSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const numeric = Number(openingCashInput.replace(/[^0-9]/g, ''));
+    if (!cashierName.trim() || Number.isNaN(numeric) || numeric < 0) {
+      setPosError('Nama kasir dan modal awal kas wajib diisi dengan benar.');
+      return;
+    }
+    setPosError(null);
+    try {
+      await onOpenShift(branch.id, cashierName.trim(), numeric.toFixed(2));
+      setStatusMessage(
+        `Shift kasir dibuka untuk ${branch.name} dengan modal awal ${formatIDR(numeric.toFixed(2))}.`
+      );
+    } catch (err) {
+      setStatusMessage(null);
+      setPosError(err instanceof Error ? err.message : 'Gagal membuka shift kasir.');
+    }
+  };
+
+  const handleCloseShiftSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeShift) return;
+    const numeric = Number(closingCashInput.replace(/[^0-9]/g, ''));
+    if (!closingCashInput.trim() || Number.isNaN(numeric) || numeric < 0) {
+      setPosError('Masukkan nominal kas fisik aktual di laci sebelum menutup shift.');
+      return;
+    }
+    setPosError(null);
+    try {
+      await onCloseShift(activeShift.id, numeric.toFixed(2));
+      setClosingCashInput('');
+      setStatusMessage(
+        `Shift ${activeShift.shiftCode} telah ditutup dan selisih kas dicatat ke audit log.`
+      );
+    } catch (err) {
+      setStatusMessage(null);
+      setPosError(err instanceof Error ? err.message : 'Gagal menutup shift kasir.');
+    }
+  };
+
+  const handleProcessPosPayment = async () => {
+    if (isSubmitting) return;
+    setPosError(null);
+    if (!activeShift) {
+      setPosError('Buka Shift Kasir terlebih dahulu sebelum memproses transaksi POS.');
+      return;
+    }
+    if (cartLines.length === 0) {
+      setPosError('Keranjang POS masih kosong.');
+      return;
+    }
+
+    for (const line of cartLines) {
+      const avail = getBranchAvailableStock(line.variantId);
+      if (line.qty > avail) {
+        setPosError(
+          `Stok ${line.variant.productName} di ${branch.name} hanya tersisa ${avail} unit.`
+        );
+        return;
+      }
+    }
+
+    const orderLines: OrderLineItem[] = cartLines.map((line) => {
+      const st = stocks.find(
+        (s) => s.branchId === branch.id && s.variantId === line.variantId
+      );
+      const fifo = calculateFifoCogs(
+        st?.fifoBatches ?? [],
+        line.qty,
+        st?.weightedAvgCost ?? line.variant.defaultCostPrice
+      );
+      return {
+        variantId: line.variantId,
+        sku: line.variant.sku,
+        productName: line.variant.productName,
+        variantName: line.variant.variantName,
+        binLocation: st?.binLocation ?? 'POS-DISP',
+        qty: line.qty,
+        unitPrice: line.unitPrice,
+        lineSubtotal: line.lineSubtotal,
+        unitCogs: fifo.unitCogsAverage,
+        lineCogs: fifo.totalCogs,
+        weightGramsTotal: line.variant.weightGrams * line.qty,
+      };
+    });
+
+    const totalCogs = decSum(orderLines.map((l) => l.lineCogs));
+    const txCode = cartTxCode;
+    const payments = [];
+
+    if (decCompare(normalizedCashSplit, '0.00') > 0) {
+      payments.push({
+        method: PaymentMethod.CASH,
+        amount: normalizedCashSplit,
+        gatewayFee: '0.00',
+        idempotencyKey: `IDEM-${txCode}-CASH`,
+      });
+    }
+    if (decCompare(nonCashRemainder, '0.00') > 0) {
+      payments.push({
+        method: secondaryMethod,
+        amount: nonCashRemainder,
+        gatewayFee: calculateGatewayFee(secondaryMethod, nonCashRemainder),
+        idempotencyKey: `IDEM-${txCode}-${secondaryMethod}`,
+      });
+    }
+
+    const totalGatewayFee = decSum(payments.map((p) => p.gatewayFee));
+    const resolvedShippingNote =
+      deliveryMode === 'STORE_COURIER'
+        ? shippingNoteInput.trim() || 'Antar / Kurir Toko'
+        : 'Ambil di Toko (POS)';
+    const orderRecord: OrderItemRecord = {
+      id: `pos-${Date.now()}`,
+      orderCode: txCode,
+      offlineClientTxId: txCode,
+      branchId: branch.id,
+      branchName: branch.name,
+      channel: SalesChannel.POS,
+      orderType: OrderType.READY_STOCK,
+      status: OrderStatus.COMPLETED,
+      customerName: 'Pelanggan Walk-In POS',
+      customerWhatsapp: '-',
+      shippingAddress:
+        deliveryMode === 'STORE_COURIER'
+          ? `Antar Kurir Toko (${resolvedShippingNote})`
+          : `Kasir Fisik ${branch.name}`,
+      buyerNote:
+        payments.length > 1
+          ? `Split Payment (${payments.map((p) => p.method).join(' + ')})`
+          : `Pembayaran ${payments[0]?.method ?? 'CASH'}`,
+      deliveryMethod: deliveryMode,
+      courierName:
+        deliveryMode === 'STORE_COURIER'
+          ? 'Antar / Kurir Toko (POS)'
+          : 'Ambil di Toko (POS)',
+      shippingNote: resolvedShippingNote,
+      itemsSubtotal: subtotal,
+      discountTotal,
+      taxTotal: tax,
+      shippingCost,
+      gatewayAdminFee: totalGatewayFee,
+      grandTotal,
+      paidAmount: grandTotal,
+      remainingBalance: '0.00',
+      totalCogs,
+      items: orderLines,
+      payments,
+      offlineQueued: isOfflineMode,
+      createdAt: new Date().toISOString(),
+    };
+
+    const changeSnapshot = cashChange;
+    const resetPosCheckoutForm = () => {
+      setCart([]);
+      setCartTxCode(createUniquePosTxCode(branch.code));
+      setDiscountInput('');
+      setCashSplitInput('');
+      setDeliveryMode('PICKUP');
+      setManualShippingInput('');
+      setShippingNoteInput('');
+    };
+
+    setIsSubmitting(true);
+    try {
+      if (isOfflineMode) {
+        await posDb.offlineQueue.add({
+          offlineClientTxId: txCode,
+          branchId: branch.id,
+          payload: orderRecord,
+          synced: 0,
+          queuedAt: new Date().toISOString(),
+        });
+        await loadOfflineQueue(branch.id);
+        setLastReceipt(orderRecord);
+        resetPosCheckoutForm();
+        setStatusMessage(
+          `Mode Offline aktif: Transaksi ${txCode} disimpan ke IndexedDB (Dexie.js). Klik "Sinkronkan Antrean Offline" saat internet pulih.`
+        );
+        return;
+      }
+
+      if (onSubmitPosTransaction) {
+        const persistedOrder = await onSubmitPosTransaction({
+          branchId: branch.id,
+          posShiftId: activeShift.id,
+          offlineClientTxId: txCode,
+          deliveryMethod: deliveryMode,
+          manualShippingCost: deliveryMode === 'STORE_COURIER' ? shippingCost : undefined,
+          shippingNote: deliveryMode === 'STORE_COURIER' ? resolvedShippingNote : undefined,
+          discountTotal: decCompare(discountTotal, '0.00') > 0 ? discountTotal : undefined,
+          items: cartLines.map((l) => ({
+            variantId: l.variantId,
+            qty: l.qty,
+            tierType: posPriceTier,
+          })),
+          payments: payments.map((p) => ({
+            method: p.method,
+            amount: p.amount,
+            idempotencyKey: p.idempotencyKey,
+          })),
+        });
+        setLastReceipt(persistedOrder);
+        resetPosCheckoutForm();
+        setStatusMessage(
+          `Transaksi POS ${persistedOrder.orderCode} tersimpan (${formatIDR(persistedOrder.grandTotal)})${decCompare(changeSnapshot, '0.00') > 0 ? ` · Kembalian: ${formatIDR(changeSnapshot)}` : ''}.`
+        );
+        return;
+      }
+
+      onCompletePosOrder(orderRecord, activeShift.id);
+      setLastReceipt(orderRecord);
+      resetPosCheckoutForm();
+      setStatusMessage(
+        `Transaksi POS ${txCode} lunas (${formatIDR(grandTotal)}). Stok cabang dipotong & jurnal Double-Entry otomatis diposting.`
+      );
+    } catch (err) {
+      setPosError(
+        err instanceof Error ? err.message : 'Gagal menyimpan transaksi POS.'
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleSyncOfflineQueue = async () => {
+    if (isOfflineMode) {
+      setPosError('Matikan Mode Offline terlebih dahulu untuk menyinkronkan antrean ke server.');
+      return;
+    }
+    if (!activeShift) {
+      setPosError('Buka shift kasir di cabang ini untuk menyinkronkan transaksi offline.');
+      return;
+    }
+    const pending = await posDb.offlineQueue
+      .where('synced')
+      .equals(0)
+      .filter((rec) => rec.branchId === branch.id)
+      .toArray();
+    if (pending.length === 0) {
+      setStatusMessage(`Tidak ada transaksi offline cabang ${branch.code} yang menunggu sinkronisasi.`);
+      return;
+    }
+
+    if (onSyncOfflineBatch) {
+      try {
+        const res = await onSyncOfflineBatch(pending, activeShift.id);
+        const syncedSet = new Set(res.syncedIds);
+        for (const rec of pending) {
+          if (rec.localId !== undefined && syncedSet.has(rec.offlineClientTxId)) {
+            await posDb.offlineQueue.update(rec.localId, {
+              synced: 1,
+              syncedAt: new Date().toISOString(),
+            });
+          }
+        }
+        await loadOfflineQueue();
+        if (res.failedCount > 0) {
+          setPosError(
+            `${res.syncedIds.length} transaksi tersinkron, ${res.failedCount} gagal (periksa stok cabang).`
+          );
+        } else {
+          setStatusMessage(
+            `${res.syncedIds.length} transaksi offline berhasil disinkronkan secara idempoten ke server.`
+          );
+        }
+      } catch (err) {
+        setPosError(
+          err instanceof Error ? err.message : 'Gagal menyinkronkan antrean offline.'
+        );
+      }
+      return;
+    }
+
+    for (const rec of pending) {
+      onCompletePosOrder({ ...rec.payload, offlineQueued: false }, activeShift.id);
+      if (rec.localId !== undefined) {
+        await posDb.offlineQueue.update(rec.localId, {
+          synced: 1,
+          syncedAt: new Date().toISOString(),
+        });
+      }
+    }
+    await loadOfflineQueue();
+    setStatusMessage(
+      `${pending.length} transaksi offline dari IndexedDB berhasil disinkronkan ke buku besar dan stok cabang.`
+    );
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div className="max-w-xl">
+          <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
+            Kasir Fisik (POS) — {branch.name}
+          </h1>
+          <p className="text-sm text-slate-500 mt-1">
+            Scan barcode atau cari produk (ID/Nama), cetak stiker harga &amp; barcode, split payment, shift kasir, &amp; mode offline IndexedDB.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => openLabelModalFor()}
+            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-teal-900 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-md transition-colors whitespace-nowrap"
+          >
+            <Tag className="w-4 h-4" />
+            Cetak Stiker / Label
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setIsOfflineMode((prev) => !prev);
+              setPosError(null);
+            }}
+            className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
+              isOfflineMode
+                ? 'bg-amber-50 border-amber-300 text-amber-900'
+                : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            {isOfflineMode ? <CloudOff className="w-4 h-4" /> : <Wifi className="w-4 h-4" />}
+            {isOfflineMode ? 'Mode Offline Aktif (IndexedDB)' : 'Simulasi Putus Internet (Offline)'}
+          </button>
+
+          {offlineQueue.length > 0 && (
+            <button
+              type="button"
+              onClick={handleSyncOfflineQueue}
+              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-md whitespace-nowrap"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              Sinkronkan Antrean Offline ({offlineQueue.length})
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Shift Management Bar */}
+      <div className="bg-white border border-slate-200 rounded-lg p-5">
+        {!activeShift ? (
+          <form onSubmit={handleOpenShiftSubmit} className="flex flex-wrap items-end gap-4">
+            <div className="flex-1 min-w-[200px]">
+              <label htmlFor="pos-cashier-name" className="block text-xs font-medium text-slate-700 mb-1">
+                Kasir Bertugas (Cabang {branch.code})
+              </label>
+              <input
+                id="pos-cashier-name"
+                type="text"
+                required
+                value={cashierName}
+                onChange={(e) => setCashierName(e.target.value)}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+              />
+            </div>
+            <div className="w-56">
+              <label htmlFor="pos-opening-cash" className="block text-xs font-medium text-slate-700 mb-1">
+                Modal Awal Laci Kas (Rp)
+              </label>
+              <input
+                id="pos-opening-cash"
+                type="number"
+                required
+                min="0"
+                value={openingCashInput}
+                onChange={(e) => setOpeningCashInput(e.target.value)}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md font-mono"
+              />
+            </div>
+            <button
+              type="submit"
+              className="px-4 py-2 text-sm font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-md whitespace-nowrap"
+            >
+              Buka Shift Kasir
+            </button>
+          </form>
+        ) : (
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="text-sm font-semibold text-slate-900">
+                Shift Aktif: <span className="font-mono">{activeShift.shiftCode}</span> · Kasir: {activeShift.cashierName}
+              </div>
+              <div className="text-xs text-slate-600 font-mono tabular-nums">
+                Modal Awal: {formatIDR(activeShift.openingCash)} · Penjualan Tunai: {formatIDR(activeShift.totalCashSales)} · Non-Tunai: {formatIDR(activeShift.totalNonCashSales)} · Kas Sistem: {formatIDR(activeShift.expectedCash)} ({activeShift.transactionCount} transaksi)
+              </div>
+            </div>
+            <form onSubmit={handleCloseShiftSubmit} className="flex items-center gap-2">
+              <label htmlFor="pos-closing-cash" className="sr-only">
+                Kas Fisik Aktual
+              </label>
+              <input
+                id="pos-closing-cash"
+                type="number"
+                min="0"
+                placeholder="Kas fisik aktual (Rp)"
+                value={closingCashInput}
+                onChange={(e) => setClosingCashInput(e.target.value)}
+                className="w-44 px-3 py-1.5 text-xs border border-slate-300 rounded-md font-mono"
+              />
+              <button
+                type="submit"
+                className="px-3.5 py-1.5 text-xs font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-md whitespace-nowrap"
+              >
+                Tutup Shift
+              </button>
+            </form>
+          </div>
+        )}
+      </div>
+
+      {statusMessage && (
+        <div className="bg-teal-50 border border-teal-200 rounded-lg p-3.5 text-sm text-teal-900">
+          {statusMessage}
+        </div>
+      )}
+      {posError && (
+        <div className="bg-red-50 border border-red-200 rounded-lg p-3.5 text-sm text-red-800">
+          {posError}
+        </div>
+      )}
+
+      <div className={`grid grid-cols-1 lg:grid-cols-12 gap-6 items-start ${cartLines.length > 0 ? 'pb-24 lg:pb-0' : ''}`}>
+        {/* Left: Input Mode Switcher (Scan Barcode / Search by ID or Name) & Product Grid */}
+        <div className="lg:col-span-7 space-y-4">
+          <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
+            {/* Mode Switcher Tabs */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div
+                role="tablist"
+                aria-label="Mode input produk kasir"
+                className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-md max-w-full overflow-x-auto"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={inputMode === 'scan'}
+                  onClick={() => handleSwitchInputMode('scan')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                    inputMode === 'scan'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Barcode className="w-3.5 h-3.5" />
+                  Scan Barcode
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={inputMode === 'search'}
+                  onClick={() => handleSwitchInputMode('search')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                    inputMode === 'search'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Search className="w-3.5 h-3.5" />
+                  Cari Produk (ID / Nama)
+                </button>
+              </div>
+
+              <span className="text-xs text-slate-500 font-mono">
+                {inputMode === 'scan'
+                  ? 'Mendukung Barcode Pabrik · Internal · SKU · ID'
+                  : `Menampilkan ${filteredReadyVariants.length} dari ${readyVariants.length} produk`}
+              </span>
+            </div>
+
+            {inputMode === 'scan' ? (
+              <div className="space-y-2.5">
+                <form onSubmit={handleBarcodeSubmit} className="flex gap-2.5">
+                  <div className="relative flex-1">
+                    <Barcode className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                    <label htmlFor="pos-barcode-input" className="sr-only">
+                      Scan Barcode Pabrik, Barcode Toko, SKU, atau ID Produk
+                    </label>
+                    <input
+                      ref={barcodeInputRef}
+                      id="pos-barcode-input"
+                      type="text"
+                      value={barcodeInput}
+                      onChange={(e) => setBarcodeInput(e.target.value)}
+                      placeholder="Scan barcode pabrik / toko atau ketik SKU / ID lalu Enter..."
+                      className="w-full pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-md font-mono focus:outline-none focus:ring-2 focus:ring-teal-600"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    className="px-4 py-2 text-sm font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-md whitespace-nowrap"
+                  >
+                    Scan / Tambah
+                  </button>
+                </form>
+
+                {lastScanNotice && (
+                  <div className="text-xs text-teal-900 bg-teal-50 border border-teal-200 rounded px-3 py-2 font-medium">
+                    {lastScanNotice}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                <form onSubmit={handleSearchSubmit} className="flex flex-wrap sm:flex-nowrap gap-2.5">
+                  <div className="relative flex-1 min-w-[200px]">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                    <label htmlFor="pos-search-input" className="sr-only">
+                      Cari produk berdasarkan ID, SKU, atau Nama
+                    </label>
+                    <input
+                      ref={searchInputRef}
+                      id="pos-search-input"
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder={
+                        searchField === 'ID'
+                          ? 'Ketik ID Produk atau SKU (mis: prod-3, GRN-PRO-64M)...'
+                          : searchField === 'NAME'
+                            ? 'Ketik nama produk atau kategori (mis: Grinder, Gayo, Kettle)...'
+                            : 'Cari berdasarkan ID, SKU, nama produk, atau barcode...'
+                      }
+                      className="w-full pl-9 pr-8 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
+                    />
+                    {searchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setSearchQuery('')}
+                        aria-label="Bersihkan pencarian produk"
+                        className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-700"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-md shrink-0">
+                    {(
+                      [
+                        { id: 'ALL', label: 'Semua' },
+                        { id: 'ID', label: 'ID / SKU' },
+                        { id: 'NAME', label: 'Nama' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setSearchField(opt.id)}
+                        className={`px-2.5 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                          searchField === opt.id
+                            ? 'bg-white text-slate-900 shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </form>
+              </div>
+            )}
+          </div>
+
+          {filteredReadyVariants.length === 0 ? (
+            <div className="bg-white border border-dashed border-slate-300 rounded-lg p-8 text-center space-y-3">
+              <p className="text-sm text-slate-600">
+                Tidak ada produk Ready-Stock yang cocok dengan kata kunci{' '}
+                <span className="font-mono font-semibold text-slate-900">"{searchQuery}"</span> pada filter{' '}
+                <span className="font-medium text-slate-900">
+                  {searchField === 'ID' ? 'ID / SKU' : searchField === 'NAME' ? 'Nama Produk' : 'Semua'}
+                </span>
+                .
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  setSearchField('ALL');
+                }}
+                className="px-3.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-md"
+              >
+                Reset Pencarian
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {filteredReadyVariants.map((variant) => {
+                const st = stocks.find(
+                  (s) => s.branchId === branch.id && s.variantId === variant.id
+                );
+                const avail = Math.max(0, (st?.physicalQty ?? 0) - (st?.lockedQty ?? 0));
+                const activeBarcode = resolveEffectiveBarcode(variant);
+                return (
+                  <div
+                    key={variant.id}
+                    className="bg-white border border-slate-200 hover:border-teal-600 rounded-lg p-4 transition-colors flex flex-col justify-between gap-3"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => addVariantToPosCart(variant.id)}
+                      aria-label={`Tambah ${variant.productName} ke keranjang POS`}
+                      className="text-left space-y-1.5 w-full focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 rounded"
+                    >
+                      <div className="flex items-center justify-between gap-2 text-xs text-slate-500 font-mono">
+                        <span className="truncate">
+                          {variant.productId} · {variant.sku}
+                        </span>
+                        <span className="shrink-0">Stok {avail}</span>
+                      </div>
+                      <div className="text-sm font-semibold text-slate-900">
+                        {variant.productName}
+                      </div>
+                      <div className="text-xs text-slate-500">{variant.variantName}</div>
+                      <div className="text-[11px] font-mono text-slate-500 truncate">
+                        {activeBarcode.source === 'FACTORY' ? 'Pabrik' : 'Toko'}:{' '}
+                        {activeBarcode.code}
+                      </div>
+                    </button>
+
+                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                      <span className="text-sm font-semibold text-teal-800 font-mono tabular-nums">
+                        {formatIDR(variant.basePrice)}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => openLabelModalFor(variant.id)}
+                          aria-label={`Cetak label stiker ${variant.productName}`}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded transition-colors whitespace-nowrap"
+                        >
+                          <Tag className="w-3 h-3" />
+                          Label
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => addVariantToPosCart(variant.id)}
+                          aria-label={`Tambah cepat ${variant.productName}`}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded transition-colors whitespace-nowrap"
+                        >
+                          <Plus className="w-3 h-3" />
+                          Tambah
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Right: Split Payment & Thermal Receipt */}
+        <div ref={receiptSectionRef} className="lg:col-span-5 space-y-4 scroll-mt-4">
+          <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2">
+                <ShoppingBag className="w-4 h-4 text-slate-700" />
+                <h2 className="text-base font-semibold text-slate-900">
+                  Struk Kasir &amp; Split Payment
+                </h2>
+              </div>
+              <span className="text-xs font-mono text-slate-500">
+                {cartLines.reduce((a, b) => a + b.qty, 0)} item
+              </span>
+            </div>
+
+            {cartLines.length === 0 ? (
+              <p className="text-sm text-slate-500 py-6 text-center border border-dashed border-slate-200 rounded">
+                Scan barcode atau cari produk di kiri untuk memulai transaksi kasir.
+              </p>
+            ) : (
+              <div className="space-y-3">
+                {cartLines.map((line) => (
+                  <div
+                    key={line.variantId}
+                    className="flex items-center justify-between gap-2 text-sm pb-2 border-b border-slate-100"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-medium text-slate-900 truncate">
+                        {line.variant.productName}
+                      </div>
+                      <div className="text-xs text-slate-500 font-mono">
+                        {line.variant.productId} · {formatIDR(line.unitPrice)}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <div className="inline-flex items-center border border-slate-200 rounded">
+                        <button
+                          type="button"
+                          onClick={() => handleAdjustCartQty(line.variantId, -1)}
+                          aria-label={`Kurangi jumlah ${line.variant.productName}`}
+                          className="p-1 text-slate-600 hover:bg-slate-100"
+                        >
+                          <Minus className="w-3 h-3" />
+                        </button>
+                        <span className="px-2 text-xs font-mono tabular-nums font-medium text-slate-900">
+                          {line.qty}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleAdjustCartQty(line.variantId, 1)}
+                          aria-label={`Tambah jumlah ${line.variant.productName}`}
+                          className="p-1 text-slate-600 hover:bg-slate-100"
+                        >
+                          <Plus className="w-3 h-3" />
+                        </button>
+                      </div>
+                      <span className="font-mono tabular-nums font-medium text-slate-900 min-w-[92px] text-right">
+                        {formatIDR(line.lineSubtotal)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCart((prev) => prev.filter((i) => i.variantId !== line.variantId))
+                        }
+                        aria-label={`Hapus ${line.variant.productName} dari POS`}
+                        className="p-1 text-slate-400 hover:text-red-600"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+
+                {(storeSettings.enabledPriceTiers.MEMBER ||
+                  storeSettings.enabledPriceTiers.WHOLESALE) && (
+                  <div className="flex items-center justify-between gap-2 text-xs pt-1">
+                    <label htmlFor="pos-price-tier" className="text-slate-600 font-medium">
+                      Tier Harga POS
+                    </label>
+                    <select
+                      id="pos-price-tier"
+                      value={posPriceTier}
+                      onChange={(e) => setPosPriceTier(e.target.value as PriceTierType)}
+                      className="px-2 py-1 text-xs bg-white border border-slate-300 rounded-md text-slate-900"
+                    >
+                      <option value={PriceTierType.RETAIL}>Eceran</option>
+                      {storeSettings.enabledPriceTiers.MEMBER && (
+                        <option value={PriceTierType.MEMBER}>Member</option>
+                      )}
+                      {storeSettings.enabledPriceTiers.WHOLESALE && (
+                        <option value={PriceTierType.WHOLESALE}>Grosir</option>
+                      )}
+                    </select>
+                  </div>
+                )}
+
+                {/* Delivery Option (Ambil di Toko vs Antar / Kurir Toko) */}
+                <div className="pt-2 border-t border-slate-100 space-y-2.5">
+                  <div className="text-xs font-medium text-slate-700">Pengiriman POS</div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDeliveryMode('PICKUP');
+                        setManualShippingInput('');
+                        setShippingNoteInput('');
+                      }}
+                      className={`inline-flex items-center justify-center gap-1.5 min-h-[40px] px-2.5 py-2 text-xs font-medium rounded-md border transition-colors ${
+                        deliveryMode === 'PICKUP'
+                          ? 'bg-teal-50 border-teal-600 text-teal-900'
+                          : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      <Store className="w-3.5 h-3.5 shrink-0" />
+                      Ambil di Toko (Rp 0)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDeliveryMode('STORE_COURIER')}
+                      className={`inline-flex items-center justify-center gap-1.5 min-h-[40px] px-2.5 py-2 text-xs font-medium rounded-md border transition-colors ${
+                        deliveryMode === 'STORE_COURIER'
+                          ? 'bg-teal-50 border-teal-600 text-teal-900'
+                          : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      <Truck className="w-3.5 h-3.5 shrink-0" />
+                      Antar / Kurir Toko
+                    </button>
+                  </div>
+
+                  {deliveryMode === 'STORE_COURIER' && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 bg-slate-50 border border-slate-200 rounded-md p-2.5">
+                      <div>
+                        <label
+                          htmlFor="pos-manual-shipping"
+                          className="block text-[11px] font-medium text-slate-700 mb-1"
+                        >
+                          Ongkir Manual (Rp)
+                        </label>
+                        <input
+                          id="pos-manual-shipping"
+                          type="number"
+                          min="0"
+                          placeholder="mis: 15000"
+                          value={manualShippingInput}
+                          onChange={(e) => setManualShippingInput(e.target.value)}
+                          className="w-full min-h-[40px] px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="pos-shipping-note"
+                          className="block text-[11px] font-medium text-slate-700 mb-1"
+                        >
+                          Catatan Ongkir
+                        </label>
+                        <input
+                          id="pos-shipping-note"
+                          type="text"
+                          maxLength={160}
+                          placeholder="Kurir toko 4 km"
+                          value={shippingNoteInput}
+                          onChange={(e) => setShippingNoteInput(e.target.value)}
+                          className="w-full min-h-[40px] px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div className="text-xs space-y-1.5 pt-1">
+                  <div className="flex justify-between text-slate-600">
+                    <span>Subtotal</span>
+                    <span className="font-mono tabular-nums">{formatIDR(subtotal)}</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 text-slate-600">
+                    <label htmlFor="pos-discount" className="shrink-0">
+                      Diskon Kasir (Rp)
+                    </label>
+                    <input
+                      id="pos-discount"
+                      type="number"
+                      min="0"
+                      max={Math.round(Number(subtotal))}
+                      placeholder="0"
+                      value={discountInput}
+                      onChange={(e) => setDiscountInput(e.target.value)}
+                      className="w-28 px-2 py-1 text-xs text-right bg-white border border-slate-300 rounded font-mono"
+                    />
+                  </div>
+                  {decCompare(discountTotal, '0.00') > 0 && (
+                    <div className="flex justify-between text-emerald-700">
+                      <span>Potongan Diskon</span>
+                      <span className="font-mono tabular-nums">-{formatIDR(discountTotal)}</span>
+                    </div>
+                  )}
+                  {storeSettings.taxEnabled && (
+                    <div className="flex justify-between text-slate-600">
+                      <span>
+                        {storeSettings.taxName} ({storeSettings.taxRatePercent}%)
+                      </span>
+                      <span className="font-mono tabular-nums">{formatIDR(tax)}</span>
+                    </div>
+                  )}
+                  {deliveryMode === 'STORE_COURIER' && (
+                    <div className="flex justify-between text-slate-600">
+                      <span className="truncate pr-2">
+                        Ongkos Kirim
+                        {shippingNoteInput.trim() ? ` (${shippingNoteInput.trim()})` : ''}
+                      </span>
+                      <span className="font-mono tabular-nums shrink-0">
+                        {formatIDR(shippingCost)}
+                      </span>
+                    </div>
+                  )}
+                  <div className="flex justify-between text-base font-semibold text-slate-900 pt-2 border-t border-slate-200">
+                    <span>Total Tagihan</span>
+                    <span className="font-mono tabular-nums">{formatIDR(grandTotal)}</span>
+                  </div>
+                </div>
+
+                {/* Split payment + Quick Cash + Change Calculator */}
+                {isPaymentMethodEnabled(PaymentMethod.CASH, storeSettings) && (
+                  <div className="pt-2 border-t border-slate-100 space-y-1.5">
+                    <div className="text-[11px] font-medium text-slate-500">Tombol Uang Cepat (Tunai)</div>
+                    <div className="flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setCashSplitInput(String(Math.round(Number(grandTotal))))}
+                        className="px-2 py-1 text-[11px] font-medium bg-teal-50 text-teal-800 border border-teal-200 hover:bg-teal-100 rounded"
+                      >
+                        Uang Pas
+                      </button>
+                      {[10000, 20000, 50000, 100000].map((nom) => (
+                        <button
+                          key={nom}
+                          type="button"
+                          onClick={() => setCashSplitInput(String(nom))}
+                          className="px-2 py-1 text-[11px] font-mono bg-white text-slate-700 border border-slate-300 hover:bg-slate-50 rounded"
+                        >
+                          {nom / 1000}rb
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        onClick={() => setCashSplitInput('0')}
+                        className="px-2 py-1 text-[11px] font-medium bg-slate-100 text-slate-700 border border-slate-200 hover:bg-slate-200 rounded"
+                      >
+                        Full Non-Tunai
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                  <div>
+                    <label htmlFor="pos-cash-split" className="block text-xs font-medium text-slate-700 mb-1">
+                      Uang Tunai Diterima (Rp)
+                    </label>
+                    <input
+                      id="pos-cash-split"
+                      type="number"
+                      min="0"
+                      disabled={!isPaymentMethodEnabled(PaymentMethod.CASH, storeSettings)}
+                      placeholder={
+                        isPaymentMethodEnabled(PaymentMethod.CASH, storeSettings)
+                          ? String(Math.round(Number(grandTotal)))
+                          : 'Tunai nonaktif'
+                      }
+                      value={cashSplitInput}
+                      onChange={(e) => setCashSplitInput(e.target.value)}
+                      className="w-full min-h-[40px] px-2.5 py-2 text-sm border border-slate-300 rounded-md font-mono disabled:bg-slate-100"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="pos-secondary-method" className="block text-xs font-medium text-slate-700 mb-1">
+                      Sisa Non-Tunai
+                    </label>
+                    <select
+                      id="pos-secondary-method"
+                      value={secondaryMethod}
+                      onChange={(e) => setSecondaryMethod(e.target.value as PaymentMethod)}
+                      className="w-full min-h-[40px] px-2.5 py-2 text-sm border border-slate-300 rounded-md bg-white"
+                    >
+                      {availableNonCashMethods.map((m) => (
+                        <option key={m.value} value={m.value}>
+                          {m.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {decCompare(cashChange, '0.00') > 0 ? (
+                  <div className="flex items-center justify-between text-sm font-semibold text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-md px-3 py-2">
+                    <span>Kembalian Tunai</span>
+                    <span className="font-mono tabular-nums text-base">{formatIDR(cashChange)}</span>
+                  </div>
+                ) : (
+                  <div className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded p-2.5 font-mono tabular-nums">
+                    Tunai: {formatIDR(normalizedCashSplit)} · {secondaryMethod}:{' '}
+                    {formatIDR(nonCashRemainder)}
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  disabled={isSubmitting}
+                  onClick={handleProcessPosPayment}
+                  className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 py-2.5 px-4 text-sm font-medium text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-60 rounded-md transition-colors"
+                >
+                  {isSubmitting && <Loader2 className="w-4 h-4 animate-spin" />}
+                  {isSubmitting
+                    ? 'Memproses Transaksi...'
+                    : isOfflineMode
+                      ? 'Simpan Transaksi ke Antrean Offline'
+                      : 'Proses Pembayaran & Cetak Struk'}
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Thermal ESC/POS Receipt Preview */}
+          {lastReceipt && (
+            <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-slate-900">
+                  Pratinjau Struk Thermal 58mm (ESC/POS)
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setReceiptModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-md"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  Cetak Struk / Nota
+                </button>
+              </div>
+              <pre className="text-xs font-mono bg-slate-50 border border-slate-200 rounded p-3.5 whitespace-pre-wrap text-slate-800 leading-relaxed">
+{`================================
+        ${storeSettings.storeName.toUpperCase()}
+     ${lastReceipt.branchName}
+================================
+No   : ${lastReceipt.orderCode}
+Mode : ${lastReceipt.offlineQueued ? 'OFFLINE QUEUED' : 'ONLINE SYNCED'}
+--------------------------------
+${lastReceipt.items
+  .map((i) => `${i.productName}\n  ${i.qty} x ${formatIDR(i.unitPrice)} = ${formatIDR(i.lineSubtotal)}`)
+  .join('\n')}
+--------------------------------
+Subtotal : ${formatIDR(lastReceipt.itemsSubtotal)}${
+  decCompare(lastReceipt.taxTotal, '0.00') > 0
+    ? `\n${storeSettings.taxName.padEnd(8)} : ${formatIDR(lastReceipt.taxTotal)}`
+    : ''
+}${
+  decCompare(lastReceipt.shippingCost, '0.00') > 0
+    ? `\nOngkir   : ${formatIDR(lastReceipt.shippingCost)}`
+    : ''
+}${
+  lastReceipt.deliveryMethod === 'STORE_COURIER' && lastReceipt.shippingNote
+    ? `\nAntar    : ${lastReceipt.shippingNote}`
+    : ''
+}
+TOTAL    : ${formatIDR(lastReceipt.grandTotal)}
+${lastReceipt.payments.map((p) => `${p.method.padEnd(9)}: ${formatIDR(p.amount)}`).join('\n')}
+================================
+   Terima kasih atas kunjungan!
+================================`}
+              </pre>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Sticky Bottom Summary Bar on Mobile/Tablet (< lg) */}
+      {cartLines.length > 0 && (
+        <div className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur border-t border-slate-200 px-4 py-3 shadow-lg">
+          <div className="flex items-center justify-between gap-3 max-w-2xl mx-auto">
+            <div className="min-w-0">
+              <div className="text-[11px] text-slate-500">
+                {cartLines.reduce((acc, l) => acc + l.qty, 0)} item di keranjang POS
+              </div>
+              <div className="text-sm font-bold font-mono tabular-nums text-slate-900 truncate">
+                {formatIDR(grandTotal)}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                receiptSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+              }
+              className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg whitespace-nowrap shrink-0"
+            >
+              <ShoppingBag className="w-3.5 h-3.5" />
+              Lihat Struk &amp; Bayar
+            </button>
+          </div>
+        </div>
+      )}
+
+      <ProductLabelModal
+        open={labelModalOpen}
+        onClose={() => setLabelModalOpen(false)}
+        branch={branch}
+        variants={variants}
+        initialVariantId={labelVariantId}
+        onUpdateVariantBarcode={onUpdateVariantBarcode}
+      />
+
+      <OrderReceiptModal
+        order={receiptModalOpen ? lastReceipt : null}
+        storeSettings={storeSettings}
+        defaultFormat="THERMAL_58MM"
+        onClose={() => setReceiptModalOpen(false)}
+      />
+    </div>
+  );
+}

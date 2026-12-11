@@ -1,0 +1,353 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // GLOBAL PRIMITIVES & IDENTITY HELPERS
+    // =========================================================================
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        request.auth.token.email == 'khisanafif6@gmail.com'
+      );
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isValidDecimal(val) {
+      return val is string && val.size() >= 4 && val.size() <= 24 && val.matches('^-?\\d+\\.\\d{2}$');
+    }
+
+    function isValidPositiveDecimal(val) {
+      return val is string && val.size() >= 4 && val.size() <= 24 && val.matches('^\\d+\\.\\d{2}$');
+    }
+
+    // =========================================================================
+    // VALIDATION BLUEPRINTS (Anti-Update-Gap)
+    // =========================================================================
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'whatsappNumber', 'activeBranchId', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && (!('whatsappNumber' in data) || (data.whatsappNumber is string && data.whatsappNumber.size() <= 32))
+        && (!('activeBranchId' in data) || (isValidId(data.activeBranchId) && data.activeBranchId.size() <= 64))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBranch(data) {
+      return data.keys().hasAll([
+        'ownerId', 'code', 'name', 'city', 'address', 'phone',
+        'latitude', 'longitude', 'valuationMethod', 'isActive', 'createdAt', 'updatedAt'
+      ])
+        && data.keys().hasOnly([
+          'ownerId', 'code', 'name', 'city', 'address', 'phone',
+          'latitude', 'longitude', 'valuationMethod', 'googleSheetTabName', 'isActive', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.code is string && data.code.size() >= 2 && data.code.size() <= 32 && data.code.matches('^[A-Z0-9_\\-]+$')
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.city is string && data.city.size() >= 2 && data.city.size() <= 80
+        && data.address is string && data.address.size() >= 5 && data.address.size() <= 300
+        && data.phone is string && data.phone.size() >= 6 && data.phone.size() <= 32
+        && data.latitude is number && data.latitude >= -90 && data.latitude <= 90
+        && data.longitude is number && data.longitude >= -180 && data.longitude <= 180
+        && data.valuationMethod in ['FIFO', 'WEIGHTED_AVERAGE']
+        && (!('googleSheetTabName' in data) || (data.googleSheetTabName is string && data.googleSheetTabName.size() <= 80))
+        && data.isActive is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOrderRecord(data) {
+      return data.keys().hasAll([
+        'ownerId', 'orderCode', 'branchId', 'channel', 'orderType', 'status',
+        'customerName', 'grandTotal', 'paidAmount', 'remainingBalance', 'totalCogs',
+        'itemCount', 'createdAt', 'updatedAt'
+      ])
+        && data.keys().hasOnly([
+          'ownerId', 'orderCode', 'branchId', 'channel', 'orderType', 'status',
+          'customerName', 'grandTotal', 'paidAmount', 'remainingBalance', 'totalCogs',
+          'awbNumber', 'itemCount', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.orderCode is string && data.orderCode.size() >= 4 && data.orderCode.size() <= 48 && data.orderCode.matches('^[A-Z0-9\\-]+$')
+        && isValidId(data.branchId) && data.branchId.size() <= 64
+        && data.channel in ['ONLINE', 'POS', 'WHATSAPP']
+        && data.orderType in ['READY_STOCK', 'PRE_ORDER']
+        && data.status in ['PENDING', 'PAID', 'PACKED', 'SHIPPED', 'COMPLETED', 'CANCELLED', 'REFUNDED']
+        && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 120
+        && isValidDecimal(data.grandTotal)
+        && isValidDecimal(data.paidAmount)
+        && isValidDecimal(data.remainingBalance)
+        && isValidDecimal(data.totalCogs)
+        && (!('awbNumber' in data) || (data.awbNumber is string && data.awbNumber.size() <= 64))
+        && data.itemCount is int && data.itemCount >= 1 && data.itemCount <= 1000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidJournalEntry(data) {
+      return data.keys().hasAll([
+        'ownerId', 'journalNumber', 'branchId', 'description', 'referenceType',
+        'referenceId', 'status', 'totalDebit', 'totalCredit', 'createdAt', 'updatedAt'
+      ])
+        && data.keys().hasOnly([
+          'ownerId', 'journalNumber', 'branchId', 'description', 'referenceType',
+          'referenceId', 'status', 'totalDebit', 'totalCredit', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.journalNumber is string && data.journalNumber.size() >= 4 && data.journalNumber.size() <= 48 && data.journalNumber.matches('^[A-Z0-9\\-]+$')
+        && isValidId(data.branchId) && data.branchId.size() <= 64
+        && data.description is string && data.description.size() >= 3 && data.description.size() <= 255
+        && data.referenceType is string && data.referenceType.size() >= 2 && data.referenceType.size() <= 48
+        && data.referenceId is string && data.referenceId.size() >= 1 && data.referenceId.size() <= 64
+        && data.status in ['POSTED', 'REVERSED']
+        && isValidPositiveDecimal(data.totalDebit)
+        && isValidPositiveDecimal(data.totalCredit)
+        && data.totalDebit == data.totalCredit
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStockMovement(data) {
+      return data.keys().hasAll([
+        'ownerId', 'branchId', 'sku', 'movementType', 'qtyDelta', 'qtyAfter', 'unitCost', 'createdAt'
+      ])
+        && data.keys().hasOnly([
+          'ownerId', 'branchId', 'sku', 'movementType', 'qtyDelta', 'qtyAfter', 'unitCost', 'notes', 'createdAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isValidId(data.branchId) && data.branchId.size() <= 64
+        && data.sku is string && data.sku.size() >= 2 && data.sku.size() <= 64
+        && data.movementType is string && data.movementType.size() >= 2 && data.movementType.size() <= 48
+        && data.qtyDelta is int && data.qtyDelta >= -100000 && data.qtyDelta <= 100000
+        && data.qtyAfter is int && data.qtyAfter >= 0 && data.qtyAfter <= 1000000
+        && isValidPositiveDecimal(data.unitCost)
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidMessageTemplate(data) {
+      return data.keys().hasAll([
+        'ownerId', 'code', 'name', 'bodyTemplate', 'isActive', 'createdAt', 'updatedAt'
+      ])
+        && data.keys().hasOnly([
+          'ownerId', 'code', 'name', 'bodyTemplate', 'isActive', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.code is string && data.code.size() >= 2 && data.code.size() <= 64 && data.code.matches('^[A-Z0-9_]+$')
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.bodyTemplate is string && data.bodyTemplate.size() >= 10 && data.bodyTemplate.size() <= 4000
+        && data.isActive is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll([
+        'ownerId', 'action', 'entityType', 'entityId', 'summary', 'createdAt'
+      ])
+        && data.keys().hasOnly([
+          'ownerId', 'branchId', 'actorEmail', 'action', 'entityType', 'entityId', 'summary', 'createdAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && (!('branchId' in data) || (isValidId(data.branchId) && data.branchId.size() <= 64))
+        && (!('actorEmail' in data) || (data.actorEmail is string && data.actorEmail.size() <= 160))
+        && data.action is string && data.action.size() >= 2 && data.action.size() <= 100
+        && data.entityType is string && data.entityType.size() >= 2 && data.entityType.size() <= 64
+        && data.entityId is string && data.entityId.size() >= 1 && data.entityId.size() <= 64
+        && data.summary is string && data.summary.size() >= 2 && data.summary.size() <= 500
+        && data.createdAt is timestamp;
+    }
+
+    // =========================================================================
+    // COLLECTIONS
+    // =========================================================================
+
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isOwner(adminId) || isAdmin());
+      allow list, create, update, delete: if false;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'whatsappNumber', 'activeBranchId', 'updatedAt']))
+        );
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    match /branches/{branchId} {
+      allow get: if isValidId(branchId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser()
+        && isValidId(branchId)
+        && isValidBranch(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(branchId)
+        && isValidBranch(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (existing().ownerId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'city', 'address', 'phone', 'valuationMethod', 'googleSheetTabName', 'isActive', 'updatedAt']))
+        );
+      allow delete: if isValidId(branchId) && isAdmin();
+    }
+
+    match /orders/{orderId} {
+      allow get: if isValidId(orderId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser()
+        && isValidId(orderId)
+        && isValidOrderRecord(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(orderId)
+        && isValidOrderRecord(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().orderCode == existing().orderCode
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            existing().ownerId == request.auth.uid
+            && !(existing().status in ['COMPLETED', 'CANCELLED', 'REFUNDED'])
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paidAmount', 'remainingBalance', 'awbNumber', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(orderId) && isAdmin();
+    }
+
+    match /journalEntries/{journalId} {
+      allow get: if isValidId(journalId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser()
+        && isValidId(journalId)
+        && isValidJournalEntry(incoming())
+        && incoming().status == 'POSTED'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(journalId)
+        && isValidJournalEntry(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().journalNumber == existing().journalNumber
+        && incoming().totalDebit == existing().totalDebit
+        && incoming().totalCredit == existing().totalCredit
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            existing().ownerId == request.auth.uid
+            && existing().status == 'POSTED'
+            && incoming().status == 'REVERSED'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(journalId) && isAdmin();
+    }
+
+    match /stockMovements/{movementId} {
+      allow get: if isValidId(movementId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser()
+        && isValidId(movementId)
+        && isValidStockMovement(incoming())
+        && incoming().createdAt == request.time;
+      allow update, delete: if isValidId(movementId) && isAdmin();
+    }
+
+    match /messageTemplates/{templateId} {
+      allow get: if isValidId(templateId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser()
+        && isValidId(templateId)
+        && isValidMessageTemplate(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(templateId)
+        && isValidMessageTemplate(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().code == existing().code
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (existing().ownerId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'bodyTemplate', 'isActive', 'updatedAt']))
+        );
+      allow delete: if isValidId(templateId) && isAdmin();
+    }
+
+    match /auditLogs/{logId} {
+      allow get: if isValidId(logId) && isSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser()
+        && isValidId(logId)
+        && isValidAuditLog(incoming())
+        && incoming().createdAt == request.time;
+      allow update, delete: if isValidId(logId) && isAdmin();
+    }
+  }
+}

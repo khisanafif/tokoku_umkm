@@ -1,0 +1,160 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user profile with isolated PII and active branch preference.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "whatsappNumber": { "type": "string", "maxLength": 32 },
+        "activeBranchId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "email", "createdAt", "updatedAt"]
+    },
+    "Branch": {
+      "title": "Branch",
+      "description": "Dynamic store branch with coordinates, valuation method, and Google Sheets tab mapping.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "minLength": 2, "maxLength": 32, "pattern": "^[A-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "city": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "address": { "type": "string", "minLength": 5, "maxLength": 300 },
+        "phone": { "type": "string", "minLength": 6, "maxLength": 32 },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "valuationMethod": { "type": "string", "enum": ["FIFO", "WEIGHTED_AVERAGE"] },
+        "googleSheetTabName": { "type": "string", "maxLength": 80 },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "code", "name", "city", "address", "phone", "latitude", "longitude", "valuationMethod", "isActive", "createdAt", "updatedAt"]
+    },
+    "OrderRecord": {
+      "title": "OrderRecord",
+      "description": "Omnichannel Ready-Stock, Pre-Order, or POS order using canonical Decimal string monetary values.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "orderCode": { "type": "string", "minLength": 4, "maxLength": 48, "pattern": "^[A-Z0-9\\-]+$" },
+        "branchId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "channel": { "type": "string", "enum": ["ONLINE", "POS", "WHATSAPP"] },
+        "orderType": { "type": "string", "enum": ["READY_STOCK", "PRE_ORDER"] },
+        "status": { "type": "string", "enum": ["PENDING", "PAID", "PACKED", "SHIPPED", "COMPLETED", "CANCELLED", "REFUNDED"] },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "grandTotal": { "type": "string", "maxLength": 24, "pattern": "^-?\\d+\\.\\d{2}$" },
+        "paidAmount": { "type": "string", "maxLength": 24, "pattern": "^-?\\d+\\.\\d{2}$" },
+        "remainingBalance": { "type": "string", "maxLength": 24, "pattern": "^-?\\d+\\.\\d{2}$" },
+        "totalCogs": { "type": "string", "maxLength": 24, "pattern": "^-?\\d+\\.\\d{2}$" },
+        "awbNumber": { "type": "string", "maxLength": 64 },
+        "itemCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "orderCode", "branchId", "channel", "orderType", "status", "customerName", "grandTotal", "paidAmount", "remainingBalance", "totalCogs", "itemCount", "createdAt", "updatedAt"]
+    },
+    "JournalEntryRecord": {
+      "title": "JournalEntryRecord",
+      "description": "Immutable double-entry General Ledger record scoped by branchId.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "journalNumber": { "type": "string", "minLength": 4, "maxLength": 48, "pattern": "^[A-Z0-9\\-]+$" },
+        "branchId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "description": { "type": "string", "minLength": 3, "maxLength": 255 },
+        "referenceType": { "type": "string", "minLength": 2, "maxLength": 48 },
+        "referenceId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "status": { "type": "string", "enum": ["POSTED", "REVERSED"] },
+        "totalDebit": { "type": "string", "maxLength": 24, "pattern": "^\\d+\\.\\d{2}$" },
+        "totalCredit": { "type": "string", "maxLength": 24, "pattern": "^\\d+\\.\\d{2}$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "journalNumber", "branchId", "description", "referenceType", "referenceId", "status", "totalDebit", "totalCredit", "createdAt", "updatedAt"]
+    },
+    "StockMovementRecord": {
+      "title": "StockMovementRecord",
+      "description": "Append-only stock audit log for branch inventory movements and Sheets sync.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "branchId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sku": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "movementType": { "type": "string", "minLength": 2, "maxLength": 48 },
+        "qtyDelta": { "type": "integer" },
+        "qtyAfter": { "type": "integer" },
+        "unitCost": { "type": "string", "maxLength": 24, "pattern": "^\\d+\\.\\d{2}$" },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "branchId", "sku", "movementType", "qtyDelta", "qtyAfter", "unitCost", "createdAt"]
+    },
+    "MessageTemplateRecord": {
+      "title": "MessageTemplateRecord",
+      "description": "Configurable WhatsApp notification template for buyer confirmations and restocker picking lists.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[A-Z0-9_]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "bodyTemplate": { "type": "string", "minLength": 10, "maxLength": 4000 },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "code", "name", "bodyTemplate", "isActive", "createdAt", "updatedAt"]
+    },
+    "AuditLogRecord": {
+      "title": "AuditLogRecord",
+      "description": "Immutable security audit record for sensitive operations (void, manual stock adjustment, user management).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "branchId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorEmail": { "type": "string", "maxLength": 160 },
+        "action": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "entityType": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "entityId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "summary": { "type": "string", "minLength": 2, "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "action", "entityType", "entityId", "summary", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile documents strictly accessible only to the owning user or verified admin."
+    },
+    "/branches/{branchId}": {
+      "schema": { "$ref": "#/entities/Branch" },
+      "description": "Dynamic multi-branch store records owned by workspace user or verified admin."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/OrderRecord" },
+      "description": "Omnichannel orders (Ready-Stock, Pre-Order, POS) with terminal state locking."
+    },
+    "/journalEntries/{journalId}": {
+      "schema": { "$ref": "#/entities/JournalEntryRecord" },
+      "description": "Immutable double-entry accounting journals enforcing totalDebit == totalCredit."
+    },
+    "/stockMovements/{movementId}": {
+      "schema": { "$ref": "#/entities/StockMovementRecord" },
+      "description": "Append-only stock movement audit trail."
+    },
+    "/messageTemplates/{templateId}": {
+      "schema": { "$ref": "#/entities/MessageTemplateRecord" },
+      "description": "WhatsApp message templates for buyers and restockers."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLogRecord" },
+      "description": "Immutable audit log for sensitive admin/cashier/restocker operations."
+    }
+  }
+}

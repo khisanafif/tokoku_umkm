@@ -1,0 +1,1814 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import type { User } from 'firebase/auth';
+import {
+  ArrowLeft,
+  BarChart3,
+  BookOpen,
+  Boxes,
+  FileSpreadsheet,
+  KeyRound,
+  LogOut,
+  Menu,
+  MessageSquare,
+  MonitorSmartphone,
+  PackageCheck,
+  Settings,
+  ShoppingBag,
+  Store,
+  X,
+} from 'lucide-react';
+import {
+  JournalStatus,
+  OrderStatus,
+  OrderType,
+  PaymentMethod,
+  PriceTierType,
+  UserRole,
+} from '@tokoku/shared/enums';
+import { decAdd, decSub, decSum } from '@tokoku/shared/decimal';
+import {
+  SEED_AUDIT_LOGS,
+  SEED_BRANCHES,
+  SEED_BRANCH_STOCKS,
+  SEED_INQUIRIES,
+  SEED_JOURNALS,
+  SEED_POS_SHIFTS,
+  SEED_STOCK_MOVEMENTS,
+  SEED_TEMPLATES,
+  SEED_VARIANTS,
+} from '@tokoku/shared/seed';
+import {
+  calculateFifoCogs,
+  calculateWeightedAverageCost,
+  createReversalJournal,
+  DEFAULT_STORE_SETTINGS,
+  generateDoubleEntryJournalForOrder,
+} from '@tokoku/shared/engine';
+import {
+  googleSignInCustomer,
+  googleSignInWithWorkspace,
+  initAuthListener,
+  persistAuditLogToFirestore,
+  persistBranchToFirestore,
+  persistJournalToFirestore,
+  persistOrderToFirestore,
+  persistStockMovementToFirestore,
+  persistTemplateToFirestore,
+  signOutUser,
+} from './lib/firebase';
+import type { OfflinePosQueueRecord } from './lib/posDb';
+import { apiUrl } from './lib/apiClient';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { AnalyticsView } from './components/AnalyticsView';
+import {
+  StorefrontView,
+  type StorefrontCheckoutPayload,
+  type StorefrontTab,
+} from './components/StorefrontView';
+import { PosView } from './components/PosView';
+import { InventoryView, type ProductFormPayload } from './components/InventoryView';
+import { WhatsAppView } from './components/WhatsAppView';
+import { AccountingRbacView } from './components/AccountingRbacView';
+import { IntegrationsSchemaView } from './components/IntegrationsSchemaView';
+import { StoreSettingsView, type ResetDemoStorePayload } from './components/StoreSettingsView';
+import { StaffLoginModal, type ActiveStaffSession } from './components/StaffLoginModal';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import type {
+  AuditLogItem,
+  BranchItem,
+  BranchStockItem,
+  DeliveryMethod,
+  EnabledPaymentMethodsConfig,
+  EnabledPriceTiersConfig,
+  JournalEntryItem,
+  MessageTemplateItem,
+  OrderItemRecord,
+  PosShiftItem,
+  ProductVariantItem,
+  StockInquiryItem,
+  StockMovementItem,
+  StoreSettings,
+} from '@tokoku/shared/types';
+
+type AdminNavSection =
+  | 'analytics'
+  | 'inventory'
+  | 'whatsapp'
+  | 'accounting'
+  | 'settings'
+  | 'integrations'
+  | 'pos';
+
+const ADMIN_NAV_ITEMS: Array<{
+  id: AdminNavSection;
+  label: string;
+  breadcrumb: string;
+  icon: React.ComponentType<{ className?: string }>;
+}> = [
+  { id: 'analytics', label: 'Ringkasan', breadcrumb: 'Ringkasan Bisnis', icon: BarChart3 },
+  { id: 'inventory', label: 'Produk, Stok & Cabang', breadcrumb: 'Produk, Stok & Cabang', icon: Boxes },
+  { id: 'whatsapp', label: 'Pesanan & WA', breadcrumb: 'Pesanan, Pelunasan & WA', icon: MessageSquare },
+  { id: 'accounting', label: 'Keuangan & Staf', breadcrumb: 'Laporan Keuangan & Akun Staf', icon: BookOpen },
+  { id: 'settings', label: 'Pengaturan Toko', breadcrumb: 'Pengaturan Toko & UMKM', icon: Settings },
+  {
+    id: 'integrations',
+    label: 'Google Sheets',
+    breadcrumb: 'Google Sheets, Drive & Forms',
+    icon: FileSpreadsheet,
+  },
+  { id: 'pos', label: 'Kasir (POS)', breadcrumb: 'Kasir Fisik', icon: MonitorSmartphone },
+];
+
+const STAFF_SESSION_STORAGE_KEY = 'niagaomni_staff_token';
+
+export default function App() {
+  // Portal & Navigation State
+  const [staffSession, setStaffSession] = useState<ActiveStaffSession | null>(null);
+  const [staffLoginOpen, setStaffLoginOpen] = useState(false);
+  const [adminPreviewStorefront, setAdminPreviewStorefront] = useState(false);
+  const [adminNav, setAdminNav] = useState<AdminNavSection>('analytics');
+  const [restockerTab, setRestockerTab] = useState<'picking' | 'inventory'>('picking');
+  const [mobileAdminNavOpen, setMobileAdminNavOpen] = useState(false);
+
+  // Customer Storefront UI State
+  const [storefrontTab, setStorefrontTab] = useState<StorefrontTab>('CATALOG');
+  const [cartOpen, setCartOpen] = useState(false);
+  const [cartCount, setCartCount] = useState(0);
+
+  // Firebase Auth (Gmail for Customers; Google Workspace OAuth strictly inside Admin)
+  const [user, setUser] = useState<User | null>(null);
+  const [accessToken, setAccessToken] = useState<string | null>(null);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  // Core Omnichannel State (hydrated from persistent backend /api/bootstrap)
+  const [storeSettings, setStoreSettings] = useState<StoreSettings>(DEFAULT_STORE_SETTINGS);
+  const [branches, setBranches] = useState<BranchItem[]>(SEED_BRANCHES);
+  const [selectedBranchId, setSelectedBranchId] = useState<string>('ALL');
+  const [variants, setVariants] = useState<ProductVariantItem[]>(SEED_VARIANTS);
+  const [stocks, setStocks] = useState<BranchStockItem[]>(SEED_BRANCH_STOCKS);
+  const [orders, setOrders] = useState<OrderItemRecord[]>([]);
+  const [journals, setJournals] = useState<JournalEntryItem[]>(SEED_JOURNALS);
+  const [shifts, setShifts] = useState<PosShiftItem[]>(SEED_POS_SHIFTS);
+  const [movements, setMovements] = useState<StockMovementItem[]>(SEED_STOCK_MOVEMENTS);
+  const [templates, setTemplates] = useState<MessageTemplateItem[]>(SEED_TEMPLATES);
+  const [inquiries, setInquiries] = useState<StockInquiryItem[]>(SEED_INQUIRIES);
+  const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>(SEED_AUDIT_LOGS);
+  const guestSessionOrderIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    const unsub = initAuthListener(({ user: u, accessToken: tok }) => {
+      setUser(u);
+      setAccessToken(tok);
+    });
+    return unsub;
+  }, []);
+
+  // Auto-restore persisted staff session on mount via GET /api/staff/me
+  useEffect(() => {
+    let active = true;
+    const savedToken =
+      typeof window !== 'undefined'
+        ? window.sessionStorage.getItem(STAFF_SESSION_STORAGE_KEY)
+        : null;
+    if (!savedToken) return;
+
+    void fetch(apiUrl('/api/staff/me'), {
+      headers: { Authorization: `Bearer ${savedToken}` },
+    })
+      .then(async (res) => {
+        if (!active) return;
+        if (!res.ok) {
+          window.sessionStorage.removeItem(STAFF_SESSION_STORAGE_KEY);
+          return;
+        }
+        const data = await res.json();
+        if (data?.session) {
+          const restored: ActiveStaffSession = {
+            token: savedToken,
+            username: data.session.username,
+            fullName: data.session.fullName,
+            role: data.session.role,
+            branchId: data.session.branchId,
+          };
+          setStaffSession(restored);
+          if (
+            (restored.role === 'KASIR' || restored.role === 'RESTOCKER') &&
+            restored.branchId !== 'ALL'
+          ) {
+            setSelectedBranchId(restored.branchId);
+          }
+        }
+      })
+      .catch(() => {
+        // Offline or server temporarily unreachable; keep token for retry
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const refreshBootstrap = useCallback(
+    async (overrideToken?: string | null, overrideEmail?: string | null) => {
+      try {
+        const token = overrideToken !== undefined ? overrideToken : staffSession?.token ?? null;
+        const email = overrideEmail !== undefined ? overrideEmail : user?.email ?? null;
+        const params = new URLSearchParams();
+        if (!token && email) {
+          params.set('customerEmail', email);
+        }
+        const url = apiUrl(params.toString() ? `/api/bootstrap?${params.toString()}` : '/api/bootstrap');
+        const headers: Record<string, string> = {};
+        if (token) headers.Authorization = `Bearer ${token}`;
+
+        const res = await fetch(url, { headers });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data.storeSettings) setStoreSettings(data.storeSettings);
+        if (Array.isArray(data.branches) && data.branches.length > 0) setBranches(data.branches);
+        if (Array.isArray(data.variants)) setVariants(data.variants);
+        if (Array.isArray(data.stocks)) setStocks(data.stocks);
+        if (Array.isArray(data.orders)) {
+          const incoming: OrderItemRecord[] = data.orders;
+          if (token) {
+            setOrders(incoming);
+          } else {
+            const incomingIds = new Set(incoming.map((o) => o.id));
+            setOrders((prev) => [
+              ...incoming,
+              ...prev.filter(
+                (o) => !incomingIds.has(o.id) && guestSessionOrderIdsRef.current.has(o.id)
+              ),
+            ]);
+          }
+        }
+        if (Array.isArray(data.shifts)) setShifts(data.shifts);
+        if (Array.isArray(data.movements)) setMovements(data.movements);
+        if (Array.isArray(data.journals)) setJournals(data.journals);
+        if (Array.isArray(data.templates)) setTemplates(data.templates);
+        if (Array.isArray(data.inquiries)) setInquiries(data.inquiries);
+        if (Array.isArray(data.auditLogs)) setAuditLogs(data.auditLogs);
+      } catch {
+        // Offline fallback: keep current in-memory/seeded state
+      }
+    },
+    [staffSession?.token, user?.email]
+  );
+
+  useEffect(() => {
+    void refreshBootstrap();
+  }, [refreshBootstrap]);
+
+  // Customer Gmail login (basic identity only, zero Workspace permissions)
+  const handleCustomerGmailSignIn = async () => {
+    setAuthBusy(true);
+    setAuthError(null);
+    try {
+      const res = await googleSignInCustomer();
+      setUser(res.user);
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Gagal masuk dengan Gmail.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  // Admin Workspace login (Google Sheets, Drive, Forms scopes — Admin portal only)
+  const handleAdminWorkspaceSignIn = async () => {
+    setAuthBusy(true);
+    setAuthError(null);
+    try {
+      const res = await googleSignInWithWorkspace();
+      setUser(res.user);
+      setAccessToken(res.accessToken);
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Gagal menghubungkan Google Workspace.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleGoogleSignOut = async () => {
+    await signOutUser();
+    setUser(null);
+    setAccessToken(null);
+  };
+
+  const handleStaffLogout = async () => {
+    const token = staffSession?.token;
+    if (typeof window !== 'undefined') {
+      window.sessionStorage.removeItem(STAFF_SESSION_STORAGE_KEY);
+    }
+    setStaffSession(null);
+    setAdminPreviewStorefront(false);
+    setMobileAdminNavOpen(false);
+    if (token) {
+      try {
+        await fetch(apiUrl('/api/staff/logout'), {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
+        });
+      } catch {
+        // Ignore network errors on logout
+      }
+    }
+  };
+
+  const appendAudit = (
+    branchId: string,
+    action: string,
+    entityType: string,
+    entityId: string,
+    summary: string
+  ) => {
+    const actorName = staffSession?.fullName || user?.displayName || 'Sistem NiagaOmni';
+    const actorRole =
+      staffSession?.role === 'KASIR'
+        ? UserRole.KASIR
+        : staffSession?.role === 'ADMIN'
+          ? UserRole.ADMIN
+          : staffSession?.role === 'RESTOCKER'
+            ? UserRole.RESTOCKER
+            : UserRole.PEMBELI;
+    const entry: AuditLogItem = {
+      id: `aud-${Date.now()}-${Math.floor(Math.random() * 999)}`,
+      branchId,
+      actorName,
+      actorRole,
+      action,
+      entityType,
+      entityId,
+      summary,
+      createdAt: new Date().toISOString(),
+    };
+    setAuditLogs((prev) => [entry, ...prev]);
+    void persistAuditLogToFirestore(entry).catch(() => {});
+  };
+
+  const staffHeaders = useCallback((): Record<string, string> => {
+    const h: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (staffSession?.token) {
+      h.Authorization = `Bearer ${staffSession.token}`;
+    }
+    return h;
+  }, [staffSession?.token]);
+
+  const handleStorefrontCheckout = async (
+    payload: StorefrontCheckoutPayload
+  ): Promise<OrderItemRecord> => {
+    const res = await fetch(apiUrl('/api/orders/checkout'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Checkout gagal diproses di server.');
+    }
+    const created: OrderItemRecord = data.order;
+    guestSessionOrderIdsRef.current.add(created.id);
+    setOrders((prev) => [created, ...prev.filter((o) => o.id !== created.id)]);
+    void persistOrderToFirestore(created).catch(() => {});
+    void refreshBootstrap();
+    return created;
+  };
+
+  const handleSubmitPosTransaction = async (payload: {
+    branchId: string;
+    posShiftId: string;
+    offlineClientTxId?: string;
+    deliveryMethod?: DeliveryMethod;
+    manualShippingCost?: string;
+    shippingNote?: string;
+    discountTotal?: string;
+    items: Array<{ variantId: string; qty: number; tierType?: PriceTierType }>;
+    payments: Array<{ method: PaymentMethod; amount: string; idempotencyKey?: string }>;
+    createdAt?: string;
+  }): Promise<OrderItemRecord> => {
+    const res = await fetch(apiUrl('/api/pos/transactions'), {
+      method: 'POST',
+      headers: staffHeaders(),
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Transaksi POS gagal disimpan ke server.');
+    }
+    const created: OrderItemRecord = data.order;
+    void persistOrderToFirestore(created).catch(() => {});
+    await refreshBootstrap();
+    return created;
+  };
+
+  const handleSyncOfflineBatch = async (
+    records: OfflinePosQueueRecord[],
+    shiftId: string
+  ): Promise<{ syncedIds: string[]; failedCount: number }> => {
+    const res = await fetch(apiUrl('/api/pos/transactions/sync'), {
+      method: 'POST',
+      headers: staffHeaders(),
+      body: JSON.stringify({
+        transactions: records.map((rec) => ({
+          branchId: rec.branchId,
+          posShiftId: shiftId,
+          offlineClientTxId: rec.offlineClientTxId,
+          deliveryMethod: rec.payload.deliveryMethod,
+          manualShippingCost:
+            rec.payload.deliveryMethod === 'STORE_COURIER'
+              ? rec.payload.shippingCost
+              : undefined,
+          shippingNote: rec.payload.shippingNote,
+          discountTotal: rec.payload.discountTotal,
+          items: rec.payload.items.map((item) => ({
+            variantId: item.variantId,
+            qty: item.qty,
+          })),
+          payments: rec.payload.payments.map((p) => ({
+            method: p.method,
+            amount: p.amount,
+            idempotencyKey: p.idempotencyKey,
+          })),
+          createdAt: rec.payload.createdAt,
+        })),
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Sinkronisasi antrean offline gagal.');
+    }
+    const syncedIds: string[] = Array.isArray(data.orders)
+      ? data.orders
+          .map((o: { offlineClientTxId?: string }) => o.offlineClientTxId)
+          .filter((id: unknown): id is string => typeof id === 'string')
+      : [];
+    const failedCount = Array.isArray(data.failed) ? data.failed.length : 0;
+    await refreshBootstrap();
+    return { syncedIds, failedCount };
+  };
+
+  const handleCompleteOrder = (order: OrderItemRecord, posShiftId?: string) => {
+    setOrders((prev) => [order, ...prev]);
+    void persistOrderToFirestore(order).catch(() => {});
+
+    const readyItems = order.items.filter((i) => !i.isPreorder);
+    const preorderItems = order.items.filter((i) => Boolean(i.isPreorder));
+
+    if (order.orderType === OrderType.READY_STOCK && readyItems.length > 0) {
+      setStocks((prev) =>
+        prev.map((s) => {
+          if (s.branchId !== order.branchId) return s;
+          const line = readyItems.find((i) => i.variantId === s.variantId);
+          if (!line) return s;
+          const fifo = calculateFifoCogs(s.fifoBatches, line.qty, s.weightedAvgCost);
+          return {
+            ...s,
+            physicalQty: Math.max(0, s.physicalQty - line.qty),
+            soldQtyCumulative: s.soldQtyCumulative + line.qty,
+            fifoBatches: fifo.updatedBatches,
+            version: s.version + 1,
+            lastSyncedAt: new Date().toISOString(),
+          };
+        })
+      );
+      for (const item of readyItems) {
+        const mv: StockMovementItem = {
+          id: `sm-${Date.now()}-${item.sku}`,
+          branchId: order.branchId,
+          sku: item.sku,
+          productName: item.productName,
+          movementType: order.channel === 'POS' ? 'SALE_OUT_POS' : 'SALE_OUT_ONLINE',
+          qtyDelta: -item.qty,
+          qtyAfter: Math.max(
+            0,
+            (stocks.find((s) => s.branchId === order.branchId && s.variantId === item.variantId)
+              ?.physicalQty ?? item.qty) - item.qty
+          ),
+          unitCost: item.unitCogs,
+          notes: `Transaksi ${order.orderCode}`,
+          createdAt: new Date().toISOString(),
+        };
+        setMovements((prev) => [mv, ...prev]);
+        void persistStockMovementToFirestore(mv).catch(() => {});
+      }
+    }
+
+    if (preorderItems.length > 0 || order.orderType === OrderType.PRE_ORDER) {
+      const poLines = preorderItems.length > 0 ? preorderItems : order.items;
+      setVariants((prev) =>
+        prev.map((v) => {
+          const line = poLines.find((i) => i.variantId === v.id);
+          if (!line) return v;
+          return {
+            ...v,
+            preorderReservedQty: (v.preorderReservedQty ?? 0) + line.qty,
+          };
+        })
+      );
+    }
+
+    const journal = generateDoubleEntryJournalForOrder(
+      order,
+      journals.length + 1,
+      storeSettings.taxName,
+      storeSettings.taxRatePercent
+    );
+    setJournals((prev) => [journal, ...prev]);
+    void persistJournalToFirestore(journal).catch(() => {});
+
+    if (posShiftId) {
+      const cashPaid = decSum(
+        order.payments.filter((p) => p.method === PaymentMethod.CASH).map((p) => p.amount)
+      );
+      const nonCashPaid = decSum(
+        order.payments.filter((p) => p.method !== PaymentMethod.CASH).map((p) => p.amount)
+      );
+      setShifts((prev) =>
+        prev.map((sh) => {
+          if (sh.id !== posShiftId) return sh;
+          const nextCashSales = decAdd(sh.totalCashSales, cashPaid);
+          const nextNonCashSales = decAdd(sh.totalNonCashSales, nonCashPaid);
+          return {
+            ...sh,
+            totalCashSales: nextCashSales,
+            totalNonCashSales: nextNonCashSales,
+            expectedCash: decAdd(sh.openingCash, nextCashSales),
+            transactionCount: sh.transactionCount + 1,
+          };
+        })
+      );
+    }
+  };
+
+  const handleOpenShift = async (
+    branchId: string,
+    cashierName: string,
+    openingCash: string
+  ): Promise<void> => {
+    if (staffSession?.token) {
+      const res = await fetch(apiUrl('/api/pos/shifts/open'), {
+        method: 'POST',
+        headers: staffHeaders(),
+        body: JSON.stringify({ branchId, cashierName, openingCash }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const message = data.error || 'Gagal membuka shift kasir di server.';
+        setAuthError(message);
+        throw new Error(message);
+      }
+      await refreshBootstrap();
+      return;
+    }
+    const branch = branches.find((b) => b.id === branchId);
+    const shift: PosShiftItem = {
+      id: `shf-${Date.now()}`,
+      shiftCode: `SHF-${(branch?.code ?? 'BR').slice(0, 3)}-${String(Math.floor(100 + Math.random() * 899))}`,
+      branchId,
+      cashierName,
+      status: 'OPEN',
+      openingCash,
+      totalCashSales: '0.00',
+      totalNonCashSales: '0.00',
+      expectedCash: openingCash,
+      transactionCount: 0,
+      openedAt: new Date().toISOString(),
+    };
+    setShifts((prev) => [shift, ...prev]);
+    appendAudit(
+      branchId,
+      'POS_SHIFT_OPEN',
+      'PosShift',
+      shift.shiftCode,
+      `Kasir ${cashierName} membuka shift dengan modal awal Rp ${openingCash}.`
+    );
+  };
+
+  const handleCloseShift = async (
+    shiftId: string,
+    actualClosingCash: string
+  ): Promise<void> => {
+    if (staffSession?.token) {
+      const res = await fetch(apiUrl(`/api/pos/shifts/${encodeURIComponent(shiftId)}/close`), {
+        method: 'POST',
+        headers: staffHeaders(),
+        body: JSON.stringify({ actualClosingCash }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const message = data.error || 'Gagal menutup shift kasir di server.';
+        setAuthError(message);
+        throw new Error(message);
+      }
+      await refreshBootstrap();
+      return;
+    }
+    const target = shifts.find((s) => s.id === shiftId);
+    if (!target) return;
+    const variance = decSub(actualClosingCash, target.expectedCash);
+    setShifts((prev) =>
+      prev.map((s) =>
+        s.id === shiftId
+          ? {
+              ...s,
+              status: 'CLOSED',
+              actualClosingCash,
+              cashVariance: variance,
+              closedAt: new Date().toISOString(),
+            }
+          : s
+      )
+    );
+    appendAudit(
+      target.branchId,
+      'POS_SHIFT_CLOSE',
+      'PosShift',
+      target.shiftCode,
+      `Shift ditutup. Kas sistem ${target.expectedCash}, kas fisik ${actualClosingCash}, selisih ${variance}.`
+    );
+  };
+
+  const handleSaveStoreSettings = async (
+    patch: Partial<
+      Omit<StoreSettings, 'updatedAt' | 'enabledPaymentMethods' | 'enabledPriceTiers'>
+    > & {
+      enabledPaymentMethods?: Partial<EnabledPaymentMethodsConfig>;
+      enabledPriceTiers?: Partial<EnabledPriceTiersConfig>;
+    }
+  ): Promise<StoreSettings> => {
+    const res = await fetch(apiUrl('/api/settings'), {
+      method: 'PUT',
+      headers: staffHeaders(),
+      body: JSON.stringify(patch),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Gagal menyimpan pengaturan toko.');
+    }
+    const saved: StoreSettings | undefined = data.storeSettings ?? data.settings;
+    if (saved) {
+      setStoreSettings(saved);
+    }
+    await refreshBootstrap();
+    return saved ?? storeSettings;
+  };
+
+  const handleResetDemoStore = async (payload: ResetDemoStorePayload): Promise<void> => {
+    const res = await fetch(apiUrl('/api/store/reset-demo'), {
+      method: 'POST',
+      headers: staffHeaders(),
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Gagal mereset data demo.');
+    }
+    setSelectedBranchId('ALL');
+    await refreshBootstrap();
+  };
+
+  const handleCreateProduct = async (payload: ProductFormPayload): Promise<void> => {
+    const res = await fetch(apiUrl('/api/products'), {
+      method: 'POST',
+      headers: staffHeaders(),
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Gagal menambahkan produk baru.');
+    }
+    await refreshBootstrap();
+  };
+
+  const handleUpdateProduct = async (
+    variantId: string,
+    patch: Partial<ProductVariantItem>
+  ): Promise<void> => {
+    const res = await fetch(apiUrl(`/api/products/${encodeURIComponent(variantId)}`), {
+      method: 'PATCH',
+      headers: staffHeaders(),
+      body: JSON.stringify(patch),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Gagal memperbarui produk.');
+    }
+    await refreshBootstrap();
+  };
+
+  const handleDeactivateProduct = async (variantId: string): Promise<void> => {
+    const res = await fetch(apiUrl(`/api/products/${encodeURIComponent(variantId)}`), {
+      method: 'DELETE',
+      headers: staffHeaders(),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Gagal menonaktifkan produk.');
+    }
+    await refreshBootstrap();
+  };
+
+  const handleAddBranch = async (
+    newBranchInput: Omit<BranchItem, 'id' | 'isActive'>
+  ): Promise<void> => {
+    if (staffSession?.token) {
+      const res = await fetch(apiUrl('/api/branches'), {
+        method: 'POST',
+        headers: staffHeaders(),
+        body: JSON.stringify(newBranchInput),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Gagal menambah cabang baru.');
+      }
+      if (data.branch) void persistBranchToFirestore(data.branch).catch(() => {});
+      await refreshBootstrap();
+      return;
+    }
+
+    const newId = `br-${newBranchInput.code.toLowerCase().replace(/[^a-z0-9]/g, '')}-${Date.now().toString().slice(-3)}`;
+    const branch: BranchItem = {
+      ...newBranchInput,
+      id: newId,
+      isActive: true,
+    };
+    setBranches((prev) => [...prev, branch]);
+    void persistBranchToFirestore(branch).catch(() => {});
+  };
+
+  const handleUpdateBranch = async (
+    branchId: string,
+    patch: Partial<Omit<BranchItem, 'id'>>
+  ): Promise<void> => {
+    const res = await fetch(apiUrl(`/api/branches/${encodeURIComponent(branchId)}`), {
+      method: 'PATCH',
+      headers: staffHeaders(),
+      body: JSON.stringify(patch),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Gagal memperbarui data cabang.');
+    }
+    if (data.branch) void persistBranchToFirestore(data.branch).catch(() => {});
+    await refreshBootstrap();
+  };
+
+  const handleAdjustStock = async (
+    branchId: string,
+    variantId: string,
+    qtyDelta: number,
+    unitCost: string,
+    notes: string
+  ): Promise<void> => {
+    if (staffSession?.token) {
+      const res = await fetch(apiUrl('/api/inventory/adjust'), {
+        method: 'POST',
+        headers: staffHeaders(),
+        body: JSON.stringify({ branchId, variantId, qtyDelta, unitCost, notes }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Gagal menyimpan penyesuaian stok.');
+      }
+      if (data.movement) void persistStockMovementToFirestore(data.movement).catch(() => {});
+      if (data.journal) void persistJournalToFirestore(data.journal).catch(() => {});
+      await refreshBootstrap();
+      return;
+    }
+
+    const variant = variants.find((v) => v.id === variantId);
+    const currentStock = stocks.find((s) => s.branchId === branchId && s.variantId === variantId);
+    const nextQtyAfter = Math.max(0, (currentStock?.physicalQty ?? 0) + qtyDelta);
+    const nowIso = new Date().toISOString();
+    setStocks((prev) =>
+      prev.map((s) => {
+        if (s.branchId !== branchId || s.variantId !== variantId) return s;
+        const nextAvg =
+          qtyDelta > 0
+            ? calculateWeightedAverageCost(s.physicalQty, s.weightedAvgCost, qtyDelta, unitCost)
+            : s.weightedAvgCost;
+        const nextFifoBatches =
+          qtyDelta > 0
+            ? [
+                ...s.fifoBatches,
+                {
+                  id: `fb-${Date.now()}-${Math.floor(Math.random() * 999)}`,
+                  batchRef: `ADJ-${Date.now().toString().slice(-6)}`,
+                  remainingQty: qtyDelta,
+                  unitCost,
+                  receivedAt: nowIso.slice(0, 10),
+                },
+              ]
+            : qtyDelta < 0
+              ? calculateFifoCogs(s.fifoBatches, Math.abs(qtyDelta), s.weightedAvgCost)
+                  .updatedBatches
+              : s.fifoBatches;
+        return {
+          ...s,
+          physicalQty: nextQtyAfter,
+          weightedAvgCost: nextAvg,
+          fifoBatches: nextFifoBatches,
+          version: s.version + 1,
+          lastSyncedAt: nowIso,
+        };
+      })
+    );
+
+    const mv: StockMovementItem = {
+      id: `sm-${Date.now()}`,
+      branchId,
+      sku: variant?.sku ?? variantId,
+      productName: variant?.productName ?? 'Produk',
+      movementType: qtyDelta > 0 ? 'ADJUSTMENT_IN' : 'ADJUSTMENT_OUT',
+      qtyDelta,
+      qtyAfter: nextQtyAfter,
+      unitCost,
+      notes,
+      createdAt: new Date().toISOString(),
+    };
+    setMovements((prev) => [mv, ...prev]);
+    void persistStockMovementToFirestore(mv).catch(() => {});
+  };
+
+  const handleTransferStock = async (
+    fromBranchId: string,
+    toBranchId: string,
+    variantId: string,
+    qty: number
+  ): Promise<void> => {
+    if (staffSession?.token) {
+      const res = await fetch(apiUrl('/api/inventory/transfer'), {
+        method: 'POST',
+        headers: staffHeaders(),
+        body: JSON.stringify({ fromBranchId, toBranchId, variantId, qty }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Gagal memindahkan stok antar cabang.');
+      }
+      if (data.movementOut) void persistStockMovementToFirestore(data.movementOut).catch(() => {});
+      await refreshBootstrap();
+      return;
+    }
+
+    const variant = variants.find((v) => v.id === variantId);
+    const sourceStock = stocks.find(
+      (s) => s.branchId === fromBranchId && s.variantId === variantId
+    );
+    const unitCost = sourceStock?.weightedAvgCost ?? variant?.defaultCostPrice ?? '100000.00';
+
+    setStocks((prev) =>
+      prev.map((s) => {
+        if (s.variantId !== variantId) return s;
+        if (s.branchId === fromBranchId) {
+          return {
+            ...s,
+            physicalQty: Math.max(0, s.physicalQty - qty),
+            version: s.version + 1,
+          };
+        }
+        if (s.branchId === toBranchId) {
+          return {
+            ...s,
+            physicalQty: s.physicalQty + qty,
+            weightedAvgCost: calculateWeightedAverageCost(
+              s.physicalQty,
+              s.weightedAvgCost,
+              qty,
+              unitCost
+            ),
+            version: s.version + 1,
+          };
+        }
+        return s;
+      })
+    );
+  };
+
+  const handleAdvanceOrderStatus = async (
+    orderId: string,
+    nextStatus: OrderStatus
+  ): Promise<void> => {
+    if (staffSession?.token) {
+      const res = await fetch(apiUrl(`/api/orders/${encodeURIComponent(orderId)}/status`), {
+        method: 'PATCH',
+        headers: staffHeaders(),
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Gagal memperbarui status pesanan.');
+      }
+      await refreshBootstrap();
+      return;
+    }
+    setOrders((prev) =>
+      prev.map((o) => (o.id === orderId ? { ...o, status: nextStatus } : o))
+    );
+  };
+
+  const handleConfirmOrderPayment = async (
+    orderId: string,
+    payload: { paymentMethod: PaymentMethod; amount?: string; note?: string }
+  ): Promise<void> => {
+    const res = await fetch(apiUrl(`/api/orders/${encodeURIComponent(orderId)}/confirm-payment`), {
+      method: 'POST',
+      headers: staffHeaders(),
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Gagal mengonfirmasi pelunasan.');
+    }
+    if (data.order) void persistOrderToFirestore(data.order).catch(() => {});
+    if (data.journal) void persistJournalToFirestore(data.journal).catch(() => {});
+    await refreshBootstrap();
+  };
+
+  const handleCancelOrder = async (
+    orderId: string,
+    payload: { reason?: string; restockItems?: boolean }
+  ): Promise<void> => {
+    const res = await fetch(apiUrl(`/api/orders/${encodeURIComponent(orderId)}/cancel`), {
+      method: 'POST',
+      headers: staffHeaders(),
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Gagal membatalkan pesanan.');
+    }
+    if (data.order) void persistOrderToFirestore(data.order).catch(() => {});
+    if (Array.isArray(data.reversals)) {
+      for (const rev of data.reversals) {
+        void persistJournalToFirestore(rev).catch(() => {});
+      }
+    }
+    await refreshBootstrap();
+  };
+
+  const handleUpdateTemplate = async (updated: MessageTemplateItem): Promise<void> => {
+    setTemplates((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+    if (staffSession?.token) {
+      const res = await fetch(apiUrl(`/api/templates/${encodeURIComponent(updated.id)}`), {
+        method: 'PUT',
+        headers: staffHeaders(),
+        body: JSON.stringify({
+          name: updated.name,
+          bodyTemplate: updated.bodyTemplate,
+          isActive: updated.isActive,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const message = data.error || 'Gagal menyimpan perubahan template pesan.';
+        setAuthError(message);
+        throw new Error(message);
+      }
+    }
+    void persistTemplateToFirestore(updated).catch(() => {});
+  };
+
+  const handleCreateInquiry = async (payload: {
+    branchId: string;
+    sku: string;
+    productName: string;
+    initialMessage: string;
+  }): Promise<StockInquiryItem | void> => {
+    const res = await fetch(apiUrl('/api/inquiries'), {
+      method: 'POST',
+      headers: staffHeaders(),
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Gagal membuat tiket koordinasi gudang.');
+    }
+    await refreshBootstrap();
+    return data.inquiry as StockInquiryItem | undefined;
+  };
+
+  const handleSendInquiryMessage = async (
+    inquiryId: string,
+    senderType: 'ADMIN_KASIR' | 'RESTOCKER',
+    body: string
+  ): Promise<void> => {
+    const res = await fetch(apiUrl(`/api/inquiries/${encodeURIComponent(inquiryId)}/messages`), {
+      method: 'POST',
+      headers: staffHeaders(),
+      body: JSON.stringify({ senderType, body }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const message = data.error || 'Gagal mengirim pesan koordinasi.';
+      setAuthError(message);
+      throw new Error(message);
+    }
+    await refreshBootstrap();
+  };
+
+  const handleReverseJournal = async (journalId: string): Promise<void> => {
+    if (staffSession?.token) {
+      const res = await fetch(apiUrl(`/api/accounting/journals/${encodeURIComponent(journalId)}/reverse`), {
+        method: 'POST',
+        headers: staffHeaders(),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Gagal membuat jurnal balik.');
+      }
+      if (data.reversal) void persistJournalToFirestore(data.reversal).catch(() => {});
+      await refreshBootstrap();
+      return;
+    }
+    const target = journals.find((j) => j.id === journalId);
+    if (!target || target.status === JournalStatus.REVERSED) return;
+    const rev = createReversalJournal(target, journals.length + 1);
+    setJournals((prev) => [
+      rev,
+      ...prev.map((j) => (j.id === journalId ? { ...j, status: JournalStatus.REVERSED } : j)),
+    ]);
+    void persistJournalToFirestore(rev).catch(() => {});
+  };
+
+  const activeBranches = branches.filter((b) => b.isActive);
+  const posSelectableBranches = activeBranches.length > 0 ? activeBranches : branches;
+  const activePosBranch =
+    selectedBranchId === 'ALL'
+      ? posSelectableBranches[0]
+      : posSelectableBranches.find((b) => b.id === selectedBranchId) ?? posSelectableBranches[0];
+
+  const handleUpdateVariantBarcode = (
+    variantId: string,
+    payload: {
+      factoryBarcode?: string;
+      barcode?: string;
+      barcodeSource: 'FACTORY' | 'INTERNAL';
+    }
+  ) => {
+    if (staffSession?.token) {
+      void fetch(apiUrl(`/api/products/${encodeURIComponent(variantId)}/barcode`), {
+        method: 'PATCH',
+        headers: staffHeaders(),
+        body: JSON.stringify(payload),
+      })
+        .then(async (res) => {
+          if (res.ok) await refreshBootstrap();
+        })
+        .catch(() => {});
+    }
+    setVariants((prev) =>
+      prev.map((v) => {
+        if (v.id !== variantId) return v;
+        return {
+          ...v,
+          factoryBarcode: payload.factoryBarcode,
+          barcode: payload.barcode ?? v.barcode,
+          barcodeSource: payload.barcodeSource,
+        };
+      })
+    );
+  };
+
+  const handleStaffAuthenticated = (session: ActiveStaffSession) => {
+    if (typeof window !== 'undefined') {
+      window.sessionStorage.setItem(STAFF_SESSION_STORAGE_KEY, session.token);
+    }
+    setStaffSession(session);
+    setStaffLoginOpen(false);
+    setAdminPreviewStorefront(false);
+    if ((session.role === 'KASIR' || session.role === 'RESTOCKER') && session.branchId !== 'ALL') {
+      setSelectedBranchId(session.branchId);
+    }
+    void refreshBootstrap(session.token, null);
+  };
+
+  const showCustomerStorefront = !staffSession || adminPreviewStorefront;
+  const showKasirPortal = staffSession?.role === 'KASIR' && !adminPreviewStorefront;
+  const showRestockerPortal = staffSession?.role === 'RESTOCKER' && !adminPreviewStorefront;
+  const showAdminPortal = staffSession?.role === 'ADMIN' && !adminPreviewStorefront;
+
+  const currentAdminMeta =
+    ADMIN_NAV_ITEMS.find((n) => n.id === adminNav) ?? ADMIN_NAV_ITEMS[0];
+
+  return (
+    <ErrorBoundary>
+      {/* ===================================================================== */}
+      {/* PORTAL 1 (DEFAULT): TAMPILAN UTAMA USER / PELANGGAN ONLY              */}
+      {/* ===================================================================== */}
+      {showCustomerStorefront && (
+        <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
+          {/* Clean 3-Zone E-Commerce Header */}
+          <header className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200">
+            <div className="max-w-7xl mx-auto h-16 px-3 sm:px-6 lg:px-8 flex items-center justify-between gap-2 sm:gap-4">
+              {/* Left: Brand */}
+              <button
+                type="button"
+                onClick={() => setStorefrontTab('CATALOG')}
+                className="flex items-center gap-2 text-left min-w-0"
+              >
+                <span className="w-8 h-8 rounded-lg bg-slate-900 text-white flex items-center justify-center shrink-0">
+                  <Store className="w-4 h-4" />
+                </span>
+                <span className="text-base sm:text-lg font-bold tracking-tight text-slate-900 truncate">
+                  {storeSettings.storeName}
+                </span>
+              </button>
+
+              {/* Center: 3 Simple Storefront Links */}
+              <nav aria-label="Navigasi toko" className="hidden md:flex items-center gap-1">
+                {(
+                  [
+                    { id: 'CATALOG', label: 'Katalog' },
+                    { id: 'PREORDER', label: 'Pre-Order' },
+                    { id: 'ORDERS', label: 'Pesanan Saya' },
+                  ] as const
+                ).map((item) => {
+                  const active = storefrontTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setStorefrontTab(item.id)}
+                      className={`px-3.5 py-2 text-sm font-medium rounded-md whitespace-nowrap transition-colors ${
+                        active
+                          ? 'text-teal-800 bg-teal-50'
+                          : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  );
+                })}
+              </nav>
+
+              {/* Right: PWA Install + Cart + Gmail Customer Login + Quiet Staff Portal Entry */}
+              <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+                <PWAInstallButton />
+                <button
+                  type="button"
+                  onClick={() => setCartOpen(true)}
+                  aria-label="Buka keranjang belanja"
+                  className="relative inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 hover:border-slate-300 hover:bg-slate-50 rounded-lg whitespace-nowrap"
+                >
+                  <ShoppingBag className="w-4 h-4 text-slate-700" />
+                  <span className="hidden sm:inline">Keranjang</span>
+                  {cartCount > 0 && (
+                    <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 text-[11px] font-bold bg-teal-700 text-white rounded-md tabular-nums">
+                      {cartCount}
+                    </span>
+                  )}
+                </button>
+
+                {user ? (
+                  <div className="flex items-center gap-1.5 sm:gap-2 pl-0.5 sm:pl-1">
+                    <span className="hidden lg:inline text-xs font-medium text-slate-700 truncate max-w-[140px]">
+                      {user.displayName || user.email}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleGoogleSignOut}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium text-slate-600 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg whitespace-nowrap"
+                    >
+                      <LogOut className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">Keluar</span>
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleCustomerGmailSignIn}
+                    disabled={authBusy}
+                    className="inline-flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-2 text-xs sm:text-sm font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg whitespace-nowrap disabled:opacity-60"
+                  >
+                    <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                      <path
+                        fill="#EA4335"
+                        d="M12 10.2v3.9h5.5c-.2 1.3-1.5 3.8-5.5 3.8-3.3 0-6-2.7-6-6s2.7-6 6-6c1.9 0 3.1.8 3.8 1.5l2.6-2.5C17.3 3.3 14.7 2.4 12 2.4 6.7 2.4 2.4 6.7 2.4 12s4.3 9.6 9.6 9.6c5.5 0 9.2-3.9 9.2-9.4 0-.6-.1-1.1-.2-1.6H12z"
+                      />
+                    </svg>
+                    <span className="sm:hidden">Masuk</span>
+                    <span className="hidden sm:inline">Masuk Gmail</span>
+                  </button>
+                )}
+
+                {staffSession?.role === 'ADMIN' ? (
+                  <button
+                    type="button"
+                    onClick={() => setAdminPreviewStorefront(false)}
+                    className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-lg whitespace-nowrap"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Kembali ke Admin</span>
+                    <span className="sm:hidden">Admin</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setStaffLoginOpen(true)}
+                    aria-label="Portal Staf"
+                    className="inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-2 text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg whitespace-nowrap"
+                  >
+                    <KeyRound className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+                    <span className="hidden sm:inline">Portal Staf</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Compact Mobile Storefront Tabs */}
+            <div className="md:hidden border-t border-slate-100 bg-white px-4 py-1.5 flex items-center gap-1">
+              {(
+                [
+                  { id: 'CATALOG', label: 'Katalog' },
+                  { id: 'PREORDER', label: 'Pre-Order' },
+                  { id: 'ORDERS', label: 'Pesanan Saya' },
+                ] as const
+              ).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setStorefrontTab(item.id)}
+                  className={`flex-1 py-1.5 text-xs font-medium rounded-md ${
+                    storefrontTab === item.id
+                      ? 'bg-teal-50 text-teal-800'
+                      : 'text-slate-600'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+          </header>
+
+          {authError && (
+            <div className="max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 pt-4">
+              <div className="bg-red-50 border border-red-200 rounded-lg p-3 text-xs text-red-800">
+                {authError}
+              </div>
+            </div>
+          )}
+
+          <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
+            <StorefrontView
+              branches={branches}
+              variants={variants}
+              stocks={stocks}
+              orders={orders}
+              storeSettings={storeSettings}
+              activeTab={storefrontTab}
+              onChangeTab={setStorefrontTab}
+              cartOpen={cartOpen}
+              onCartOpenChange={setCartOpen}
+              onCartCountChange={setCartCount}
+              customerUser={
+                user
+                  ? { displayName: user.displayName, email: user.email }
+                  : null
+              }
+              onCustomerGmailSignIn={handleCustomerGmailSignIn}
+              onCompleteOrder={(o) => handleCompleteOrder(o)}
+              onSubmitCheckout={handleStorefrontCheckout}
+            />
+          </main>
+
+          <footer className="border-t border-slate-200 bg-white mt-12">
+            <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500">
+              <div>
+                <span className="font-semibold text-slate-800">{storeSettings.storeName}</span> — Belanja langsung dari{' '}
+                {(() => {
+                  const activeCities = Array.from(
+                    new Set(branches.filter((b) => b.isActive).map((b) => b.city).filter(Boolean))
+                  );
+                  if (activeCities.length === 0) return 'cabang terdekat Anda.';
+                  if (activeCities.length === 1) return `cabang kami di ${activeCities[0]}.`;
+                  return `${activeCities.length} cabang aktif (${activeCities.slice(0, -1).join(', ')} & ${activeCities[activeCities.length - 1]}).`;
+                })()}
+              </div>
+              <button
+                type="button"
+                onClick={() => setStaffLoginOpen(true)}
+                className="inline-flex items-center gap-1.5 text-slate-600 hover:text-teal-700 font-medium"
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                Login Admin / Kasir / Restocker
+              </button>
+            </div>
+          </footer>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* PORTAL 2: PORTAL KASIR (SIMPLE, FOKUS POS, TANPA SIDEBAR RIBET)        */}
+      {/* ===================================================================== */}
+      {showKasirPortal && staffSession && (
+        <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
+          <header className="min-h-[56px] py-2 bg-white border-b border-slate-200 px-4 sm:px-6 flex flex-wrap items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="w-7 h-7 rounded-md bg-teal-700 text-white flex items-center justify-center">
+                  <MonitorSmartphone className="w-4 h-4" />
+                </span>
+                <span className="text-sm font-bold text-slate-900 whitespace-nowrap">
+                  NiagaOmni · Kasir
+                </span>
+              </div>
+
+              <span className="text-slate-300 hidden sm:inline">|</span>
+
+              <select
+                aria-label="Pilih cabang kasir"
+                value={activePosBranch.id}
+                onChange={(e) => setSelectedBranchId(e.target.value)}
+                className="px-2.5 py-1.5 text-xs font-medium bg-slate-50 border border-slate-300 rounded-md text-slate-900 max-w-[180px]"
+              >
+                {branches
+                  .filter((b) => b.isActive)
+                  .map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.code} — {b.city}
+                    </option>
+                  ))}
+              </select>
+            </div>
+
+            <div className="flex items-center gap-3 shrink-0">
+              <PWAInstallButton />
+              <div className="hidden sm:flex flex-col text-right leading-tight">
+                <span className="text-xs font-semibold text-slate-900">
+                  {staffSession.fullName}
+                </span>
+                <span className="text-[11px] font-mono text-slate-500">
+                  @{staffSession.username} · KASIR
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={handleStaffLogout}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                Keluar
+              </button>
+            </div>
+          </header>
+
+          <main className="flex-1 p-4 sm:p-6 max-w-[1440px] w-full mx-auto">
+            <PosView
+              branch={activePosBranch}
+              variants={variants}
+              stocks={stocks}
+              shifts={shifts}
+              storeSettings={storeSettings}
+              cashierDefaultName={staffSession.fullName}
+              onOpenShift={handleOpenShift}
+              onCloseShift={handleCloseShift}
+              onCompletePosOrder={(o, shfId) => handleCompleteOrder(o, shfId)}
+              onSubmitPosTransaction={handleSubmitPosTransaction}
+              onSyncOfflineBatch={handleSyncOfflineBatch}
+              onUpdateVariantBarcode={handleUpdateVariantBarcode}
+            />
+          </main>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* PORTAL 2B: PORTAL RESTOCKER (FOKUS PICKING LIST, STOK & CHAT CABANG)  */}
+      {/* ===================================================================== */}
+      {showRestockerPortal && staffSession && (
+        <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
+          <header className="min-h-[56px] py-2 bg-white border-b border-slate-200 px-4 sm:px-6 flex flex-wrap items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="w-7 h-7 rounded-md bg-emerald-700 text-white flex items-center justify-center">
+                  <PackageCheck className="w-4 h-4" />
+                </span>
+                <span className="text-sm font-bold text-slate-900 whitespace-nowrap">
+                  NiagaOmni · Restocker
+                </span>
+              </div>
+
+              <div className="flex items-center gap-1 bg-slate-100 p-0.5 rounded-md">
+                <button
+                  type="button"
+                  onClick={() => setRestockerTab('picking')}
+                  className={`px-2.5 py-1 text-xs font-medium rounded ${
+                    restockerTab === 'picking'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Picking &amp; WA
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRestockerTab('inventory')}
+                  className={`px-2.5 py-1 text-xs font-medium rounded ${
+                    restockerTab === 'inventory'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Stok Cabang
+                </button>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-3 shrink-0">
+              <div className="hidden sm:flex flex-col text-right leading-tight">
+                <span className="text-xs font-semibold text-slate-900">
+                  {staffSession.fullName}
+                </span>
+                <span className="text-[11px] font-mono text-slate-500">
+                  @{staffSession.username} · RESTOCKER
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={handleStaffLogout}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                Keluar
+              </button>
+            </div>
+          </header>
+
+          <main className="flex-1 p-4 sm:p-6 max-w-[1360px] w-full mx-auto">
+            {restockerTab === 'picking' ? (
+              <WhatsAppView
+                staffToken={staffSession.token}
+                selectedBranchId={
+                  staffSession.branchId === 'ALL' ? selectedBranchId : staffSession.branchId
+                }
+                branches={branches}
+                variants={variants}
+                orders={orders}
+                templates={templates}
+                inquiries={inquiries}
+                storeSettings={storeSettings}
+                canManagePaymentsAndCancel={false}
+                onAdvanceOrderStatus={handleAdvanceOrderStatus}
+                onUpdateTemplate={handleUpdateTemplate}
+                onCreateInquiry={handleCreateInquiry}
+                onSendInquiryMessage={handleSendInquiryMessage}
+              />
+            ) : (
+              <InventoryView
+                branches={branches}
+                selectedBranchId={
+                  staffSession.branchId === 'ALL' ? selectedBranchId : staffSession.branchId
+                }
+                variants={variants}
+                stocks={stocks}
+                movements={movements}
+                canManageCatalog={false}
+                canManageStock={false}
+                onAddBranch={handleAddBranch}
+                onAdjustStock={handleAdjustStock}
+                onTransferStock={handleTransferStock}
+              />
+            )}
+          </main>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* PORTAL 3: PORTAL ADMIN (SIMPLE SIDEBAR + GOOGLE SHEETS/WORKSPACE ONLY) */}
+      {/* ===================================================================== */}
+      {showAdminPortal && staffSession && (
+        <div className="min-h-screen bg-slate-50 text-slate-900 flex">
+          {/* Simple Desktop Sidebar (240px) */}
+          <aside className="hidden lg:flex lg:flex-col w-60 shrink-0 bg-white border-r border-slate-200">
+            <div className="h-16 px-5 flex items-center justify-between border-b border-slate-200">
+              <div className="flex items-center gap-2">
+                <span className="w-7 h-7 rounded-md bg-slate-900 text-white flex items-center justify-center text-xs font-bold">
+                  {(storeSettings.storeName || 'T').slice(0, 1).toUpperCase()}
+                </span>
+                <div className="min-w-0">
+                  <div className="text-sm font-bold tracking-tight text-slate-900 leading-none truncate max-w-[140px]">
+                    {storeSettings.storeName}
+                  </div>
+                  <div className="text-[11px] text-slate-500 mt-0.5">Panel Admin</div>
+                </div>
+              </div>
+            </div>
+
+            <div className="p-3.5 border-b border-slate-100">
+              <label
+                htmlFor="admin-branch-select"
+                className="block text-[11px] font-medium text-slate-500 mb-1"
+              >
+                Filter Cabang
+              </label>
+              <select
+                id="admin-branch-select"
+                value={selectedBranchId}
+                onChange={(e) => setSelectedBranchId(e.target.value)}
+                className="w-full px-2.5 py-1.5 text-xs font-medium bg-slate-50 border border-slate-300 rounded-md text-slate-900"
+              >
+                <option value="ALL">Semua Cabang ({branches.length})</option>
+                {branches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.code} — {b.city}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <nav aria-label="Navigasi Admin" className="flex-1 p-3 space-y-1">
+              {ADMIN_NAV_ITEMS.filter(
+                (item) => storeSettings.simpleMode === false || item.id !== 'integrations'
+              ).map((item) => {
+                const Icon = item.icon;
+                const active = adminNav === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setAdminNav(item.id)}
+                    className={`w-full flex items-center gap-2.5 px-3 py-2 text-sm font-medium rounded-md transition-colors whitespace-nowrap ${
+                      active
+                        ? 'bg-teal-50 text-teal-900'
+                        : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                    }`}
+                  >
+                    <Icon
+                      className={`w-4 h-4 shrink-0 ${
+                        active ? 'text-teal-700' : 'text-slate-400'
+                      }`}
+                    />
+                    <span className="truncate">{item.label}</span>
+                  </button>
+                );
+              })}
+            </nav>
+
+            <div className="p-3 border-t border-slate-200 space-y-1.5">
+              <button
+                type="button"
+                onClick={() => setAdminPreviewStorefront(true)}
+                className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-md"
+              >
+                <Store className="w-3.5 h-3.5 text-slate-500" />
+                Lihat Toko User
+              </button>
+              <button
+                type="button"
+                onClick={handleStaffLogout}
+                className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-red-700 hover:bg-red-50 rounded-md"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                Keluar Admin
+              </button>
+            </div>
+          </aside>
+
+          {/* Mobile Admin Drawer */}
+          {mobileAdminNavOpen && (
+            <div className="fixed inset-0 z-40 lg:hidden flex">
+              <div
+                className="fixed inset-0 bg-slate-900/40"
+                onClick={() => setMobileAdminNavOpen(false)}
+              />
+              <div className="relative w-64 max-w-full bg-white h-full flex flex-col border-r border-slate-200 z-50">
+                <div className="h-16 px-5 flex items-center justify-between border-b border-slate-200 shrink-0">
+                  <span className="text-base font-bold text-slate-900">Panel Admin</span>
+                  <button
+                    type="button"
+                    aria-label="Tutup menu admin"
+                    onClick={() => setMobileAdminNavOpen(false)}
+                    className="p-1.5 text-slate-500 hover:text-slate-900"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+                <div className="p-3.5 border-b border-slate-100 shrink-0">
+                  <label
+                    htmlFor="admin-branch-select-mobile"
+                    className="block text-[11px] font-medium text-slate-500 mb-1"
+                  >
+                    Filter Cabang
+                  </label>
+                  <select
+                    id="admin-branch-select-mobile"
+                    value={selectedBranchId}
+                    onChange={(e) => setSelectedBranchId(e.target.value)}
+                    className="w-full px-2.5 py-2 text-xs font-medium bg-slate-50 border border-slate-300 rounded-md text-slate-900"
+                  >
+                    <option value="ALL">Semua Cabang ({branches.length})</option>
+                    {branches.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.code} — {b.city}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <nav className="p-3 space-y-1 flex-1 overflow-y-auto">
+                  {ADMIN_NAV_ITEMS.filter(
+                    (item) => storeSettings.simpleMode === false || item.id !== 'integrations'
+                  ).map((item) => {
+                    const Icon = item.icon;
+                    const active = adminNav === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => {
+                          setAdminNav(item.id);
+                          setMobileAdminNavOpen(false);
+                        }}
+                        className={`w-full flex items-center gap-2.5 px-3 py-2 text-sm font-medium rounded-md ${
+                          active ? 'bg-teal-50 text-teal-900' : 'text-slate-600 hover:bg-slate-50'
+                        }`}
+                      >
+                        <Icon className="w-4 h-4 shrink-0" />
+                        <span>{item.label}</span>
+                      </button>
+                    );
+                  })}
+                </nav>
+                <div className="p-3 border-t border-slate-200 space-y-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileAdminNavOpen(false);
+                      setAdminPreviewStorefront(true);
+                    }}
+                    className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-md"
+                  >
+                    <Store className="w-3.5 h-3.5" />
+                    Lihat Toko User
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleStaffLogout}
+                    className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-red-700 hover:bg-red-50 rounded-md"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    Keluar Admin
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Admin Main Viewport */}
+          <div className="flex-1 flex flex-col min-w-0">
+            <header className="h-16 bg-white border-b border-slate-200 px-4 lg:px-8 flex items-center justify-between gap-4 shrink-0">
+              <div className="flex items-center gap-3 min-w-0">
+                <button
+                  type="button"
+                  aria-label="Buka menu admin"
+                  onClick={() => setMobileAdminNavOpen(true)}
+                  className="lg:hidden p-2 -ml-1 text-slate-600 hover:text-slate-900 rounded-md"
+                >
+                  <Menu className="w-5 h-5" />
+                </button>
+                <div className="text-sm text-slate-500 truncate">
+                  <span className="font-semibold text-slate-900">Admin</span>
+                  <span className="mx-2 text-slate-300">/</span>
+                  <span>{currentAdminMeta.breadcrumb}</span>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-3 shrink-0">
+                <div className="hidden sm:flex flex-col text-right leading-tight">
+                  <span className="text-xs font-semibold text-slate-900">
+                    {staffSession.fullName}
+                  </span>
+                  <span className="text-[11px] font-mono text-slate-500">
+                    @{staffSession.username}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleStaffLogout}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  Keluar
+                </button>
+              </div>
+            </header>
+
+            {authError && (
+              <div className="mx-4 lg:mx-8 mt-4 bg-red-50 border border-red-200 rounded-md p-3 text-xs text-red-800">
+                {authError}
+              </div>
+            )}
+
+            <main className="flex-1 p-4 lg:p-8 max-w-[1360px] w-full mx-auto">
+              {adminNav === 'analytics' && (
+                <AnalyticsView
+                  staffToken={staffSession.token}
+                  branches={branches}
+                  selectedBranchId={selectedBranchId}
+                  orders={orders}
+                  stocks={stocks}
+                  variants={variants}
+                />
+              )}
+              {adminNav === 'inventory' && (
+                <InventoryView
+                  branches={branches}
+                  selectedBranchId={selectedBranchId}
+                  variants={variants}
+                  stocks={stocks}
+                  movements={movements}
+                  canManageCatalog={true}
+                  onAddBranch={handleAddBranch}
+                  onUpdateBranch={handleUpdateBranch}
+                  onCreateProduct={handleCreateProduct}
+                  onUpdateProduct={handleUpdateProduct}
+                  onDeactivateProduct={handleDeactivateProduct}
+                  onAdjustStock={handleAdjustStock}
+                  onTransferStock={handleTransferStock}
+                  onUpdateVariantBarcode={handleUpdateVariantBarcode}
+                />
+              )}
+              {adminNav === 'whatsapp' && (
+                <WhatsAppView
+                  staffToken={staffSession.token}
+                  selectedBranchId={selectedBranchId}
+                  branches={branches}
+                  variants={variants}
+                  orders={orders}
+                  templates={templates}
+                  inquiries={inquiries}
+                  storeSettings={storeSettings}
+                  canManagePaymentsAndCancel={true}
+                  onAdvanceOrderStatus={handleAdvanceOrderStatus}
+                  onConfirmPayment={handleConfirmOrderPayment}
+                  onCancelOrder={handleCancelOrder}
+                  onUpdateTemplate={handleUpdateTemplate}
+                  onCreateInquiry={handleCreateInquiry}
+                  onSendInquiryMessage={handleSendInquiryMessage}
+                />
+              )}
+              {adminNav === 'accounting' && (
+                <AccountingRbacView
+                  staffToken={staffSession.token}
+                  branches={branches}
+                  selectedBranchId={selectedBranchId}
+                  storeSettings={storeSettings}
+                  journals={journals}
+                  auditLogs={auditLogs}
+                  onReverseJournal={handleReverseJournal}
+                />
+              )}
+              {adminNav === 'settings' && (
+                <StoreSettingsView
+                  settings={storeSettings}
+                  onSaveSettings={handleSaveStoreSettings}
+                  onResetDemoStore={handleResetDemoStore}
+                />
+              )}
+              {adminNav === 'integrations' && (
+                <IntegrationsSchemaView
+                  staffToken={staffSession.token}
+                  accessToken={accessToken}
+                  userEmail={user?.email ?? null}
+                  onGoogleSignIn={handleAdminWorkspaceSignIn}
+                  branches={branches}
+                  variants={variants}
+                  stocks={stocks}
+                  orders={orders}
+                  onAdjustStock={handleAdjustStock}
+                />
+              )}
+              {adminNav === 'pos' && (
+                <PosView
+                  branch={activePosBranch}
+                  variants={variants}
+                  stocks={stocks}
+                  shifts={shifts}
+                  storeSettings={storeSettings}
+                  cashierDefaultName={staffSession.fullName}
+                  onOpenShift={handleOpenShift}
+                  onCloseShift={handleCloseShift}
+                  onCompletePosOrder={(o, shfId) => handleCompleteOrder(o, shfId)}
+                  onSubmitPosTransaction={handleSubmitPosTransaction}
+                  onSyncOfflineBatch={handleSyncOfflineBatch}
+                  onUpdateVariantBarcode={handleUpdateVariantBarcode}
+                />
+              )}
+            </main>
+          </div>
+        </div>
+      )}
+
+      {/* Staff Login Modal (Username & Password for Admin / Kasir / Restocker) */}
+      <StaffLoginModal
+        open={staffLoginOpen}
+        onClose={() => setStaffLoginOpen(false)}
+        branches={branches}
+        onAuthenticated={handleStaffAuthenticated}
+      />
+
+      {/* Global PWA Offline Indicator */}
+      <OfflineIndicator />
+    </ErrorBoundary>
+  );
+}

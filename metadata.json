@@ -1,0 +1,6 @@
+{
+  "name": "NiagaOmni — E-Commerce Omnichannel Multi-Cabang",
+  "description": "Platform E-Commerce Omnichannel Multi-Cabang terintegrasi: Storefront Ready-Stock & Pre-Order, Kasir POS Offline-First, Stok HPP FIFO/Weighted Average, Two-Way Google Sheets Sync, Drive & Forms, WhatsApp Restocker, Akuntansi Double-Entry GL, Gemini AI, dan Skema Prisma PostgreSQL.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
