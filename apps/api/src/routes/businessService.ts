@@ -486,6 +486,32 @@ export class BusinessService {
       const productId = input.productId?.trim() || `prod-${nextIndex}`;
       const internalBarcode =
         input.barcode?.trim() || generateInternalStoreBarcode(productId, normalizedSku);
+      const factoryBarcode = input.factoryBarcode?.trim() || undefined;
+
+      if (factoryBarcode) {
+        const dupFactory = draft.variants.find(
+          (v) =>
+            v.factoryBarcode?.trim().toLowerCase() === factoryBarcode.toLowerCase() ||
+            v.barcode?.trim().toLowerCase() === factoryBarcode.toLowerCase()
+        );
+        if (dupFactory) {
+          throw new Error(
+            `Barcode pabrik "${factoryBarcode}" sudah digunakan oleh produk "${dupFactory.productName}" (${dupFactory.sku}).`
+          );
+        }
+      }
+      if (internalBarcode) {
+        const dupInternal = draft.variants.find(
+          (v) =>
+            v.barcode?.trim().toLowerCase() === internalBarcode.toLowerCase() ||
+            v.factoryBarcode?.trim().toLowerCase() === internalBarcode.toLowerCase()
+        );
+        if (dupInternal) {
+          throw new Error(
+            `Barcode toko "${internalBarcode}" sudah digunakan oleh produk "${dupInternal.productName}" (${dupInternal.sku}).`
+          );
+        }
+      }
 
       const variant: ProductVariantItem = {
         id,
@@ -586,9 +612,46 @@ export class BusinessService {
         }
       }
 
+      const nextFactoryBarcode =
+        patch.factoryBarcode !== undefined
+          ? patch.factoryBarcode?.trim() || undefined
+          : existing.factoryBarcode;
+      const nextInternalBarcode =
+        patch.barcode !== undefined ? patch.barcode?.trim() || existing.barcode : existing.barcode;
+
+      if (nextFactoryBarcode) {
+        const dupFactory = draft.variants.find(
+          (v, i) =>
+            i !== idx &&
+            (v.factoryBarcode?.trim().toLowerCase() === nextFactoryBarcode.toLowerCase() ||
+              v.barcode?.trim().toLowerCase() === nextFactoryBarcode.toLowerCase())
+        );
+        if (dupFactory) {
+          throw new Error(
+            `Barcode pabrik "${nextFactoryBarcode}" sudah terdaftar pada produk "${dupFactory.productName}" (${dupFactory.sku}).`
+          );
+        }
+      }
+
+      if (nextInternalBarcode) {
+        const dupInternal = draft.variants.find(
+          (v, i) =>
+            i !== idx &&
+            (v.barcode?.trim().toLowerCase() === nextInternalBarcode.toLowerCase() ||
+              v.factoryBarcode?.trim().toLowerCase() === nextInternalBarcode.toLowerCase())
+        );
+        if (dupInternal) {
+          throw new Error(
+            `Barcode toko "${nextInternalBarcode}" sudah terdaftar pada produk "${dupInternal.productName}" (${dupInternal.sku}).`
+          );
+        }
+      }
+
       const updated: ProductVariantItem = {
         ...existing,
         ...patch,
+        barcode: nextInternalBarcode,
+        factoryBarcode: nextFactoryBarcode,
         id: existing.id,
         sku: patch.sku ? patch.sku.trim().toUpperCase() : existing.sku,
         productName: patch.productName ? patch.productName.trim() : existing.productName,

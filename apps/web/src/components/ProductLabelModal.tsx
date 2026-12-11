@@ -36,6 +36,7 @@ interface ProductLabelModalProps {
   open: boolean;
   onClose: () => void;
   branch: BranchItem;
+  storeName?: string;
   variants: ProductVariantItem[];
   initialVariantId: string | null;
   onUpdateVariantBarcode: (
@@ -45,7 +46,7 @@ interface ProductLabelModalProps {
       barcode?: string;
       barcodeSource: BarcodeSourceType;
     }
-  ) => void;
+  ) => Promise<void> | void;
 }
 
 const SIZE_PRESETS: Array<{
@@ -89,6 +90,7 @@ export function ProductLabelModal({
   open,
   onClose,
   branch,
+  storeName = 'Tokoku',
   variants,
   initialVariantId,
   onUpdateVariantBarcode,
@@ -107,6 +109,8 @@ export function ProductLabelModal({
   const [showBarcodeText, setShowBarcodeText] = useState(true);
   const [queue, setQueue] = useState<LabelQueueItem[]>([]);
   const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [savingBarcode, setSavingBarcode] = useState(false);
 
   const selectedVariant = useMemo(
     () => variants.find((v) => v.id === selectedVariantId) ?? variants[0] ?? null,
@@ -156,7 +160,7 @@ export function ProductLabelModal({
     barcodeSource
   );
 
-  const handleSaveBarcodeConfig = () => {
+  const handleSaveBarcodeConfig = async () => {
     const cleanFactory = factoryBarcodeDraft.trim() || undefined;
     const cleanInternal =
       internalBarcodeDraft.trim() ||
@@ -165,18 +169,27 @@ export function ProductLabelModal({
     const effectiveSource: BarcodeSourceType =
       barcodeSource === 'FACTORY' && !cleanFactory ? 'INTERNAL' : barcodeSource;
 
-    onUpdateVariantBarcode(selectedVariant.id, {
-      factoryBarcode: cleanFactory,
-      barcode: cleanInternal,
-      barcodeSource: effectiveSource,
-    });
-    setInternalBarcodeDraft(cleanInternal);
-    setBarcodeSource(effectiveSource);
-    setSaveFeedback(
-      effectiveSource === 'FACTORY'
-        ? `Barcode pabrik "${cleanFactory}" tersimpan dan siap dipindai di kasir.`
-        : `Barcode internal "${cleanInternal}" tersimpan untuk produk ini.`
-    );
+    setSaveError(null);
+    setSaveFeedback(null);
+    setSavingBarcode(true);
+    try {
+      await onUpdateVariantBarcode(selectedVariant.id, {
+        factoryBarcode: cleanFactory,
+        barcode: cleanInternal,
+        barcodeSource: effectiveSource,
+      });
+      setInternalBarcodeDraft(cleanInternal);
+      setBarcodeSource(effectiveSource);
+      setSaveFeedback(
+        effectiveSource === 'FACTORY'
+          ? `Barcode pabrik "${cleanFactory}" tersimpan dan siap dipindai di kasir.`
+          : `Barcode internal "${cleanInternal}" tersimpan untuk produk ini.`
+      );
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Gagal menyimpan barcode ke server.');
+    } finally {
+      setSavingBarcode(false);
+    }
   };
 
   const handleGenerateInternalCode = () => {
@@ -265,7 +278,7 @@ export function ProductLabelModal({
 
   const buildCurrentStickerSvg = () =>
     buildStickerSvgMarkup({
-      storeHeader: `NIAGAOMNI · ${branch.code}`,
+      storeHeader: `${storeName.toUpperCase()} · ${branch.code}`,
       productName: selectedVariant.productName,
       variantName: selectedVariant.variantName,
       productId: selectedVariant.productId,
@@ -448,8 +461,9 @@ export function ProductLabelModal({
                     />
                     <button
                       type="button"
-                      onClick={handleSaveBarcodeConfig}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-md whitespace-nowrap"
+                      disabled={savingBarcode}
+                      onClick={() => void handleSaveBarcodeConfig()}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-60 rounded-md whitespace-nowrap"
                     >
                       <Check className="w-3.5 h-3.5" />
                       Simpan
@@ -488,16 +502,22 @@ export function ProductLabelModal({
                     </button>
                     <button
                       type="button"
-                      onClick={handleSaveBarcodeConfig}
-                      className="inline-flex items-center gap-1 px-3 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-md whitespace-nowrap"
+                      disabled={savingBarcode}
+                      onClick={() => void handleSaveBarcodeConfig()}
+                      className="inline-flex items-center gap-1 px-3 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-60 rounded-md whitespace-nowrap"
                     >
                       <Check className="w-3.5 h-3.5" />
-                      Simpan
+                      {savingBarcode ? 'Menyimpan...' : 'Simpan'}
                     </button>
                   </div>
                 </div>
               )}
 
+              {saveError && (
+                <div className="text-xs text-red-800 bg-red-50 border border-red-200 rounded px-2.5 py-2">
+                  {saveError}
+                </div>
+              )}
               {saveFeedback && (
                 <div className="text-xs text-teal-900 bg-teal-50 border border-teal-200 rounded px-2.5 py-2">
                   {saveFeedback}
@@ -716,7 +736,7 @@ export function ProductLabelModal({
                 >
                   {showStoreHeader && (
                     <div className="flex items-center justify-between text-[10px] text-slate-500 font-medium border-b border-slate-100 pb-1">
-                      <span className="truncate">NIAGAOMNI · {branch.code}</span>
+                      <span className="truncate">{storeName.toUpperCase()} · {branch.code}</span>
                       <span className="font-mono shrink-0">{sticker.sourceLabel}</span>
                     </div>
                   )}

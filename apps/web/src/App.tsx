@@ -1045,24 +1045,26 @@ export default function App() {
       ? posSelectableBranches[0]
       : posSelectableBranches.find((b) => b.id === selectedBranchId) ?? posSelectableBranches[0];
 
-  const handleUpdateVariantBarcode = (
+  const handleUpdateVariantBarcode = async (
     variantId: string,
     payload: {
       factoryBarcode?: string;
       barcode?: string;
       barcodeSource: 'FACTORY' | 'INTERNAL';
     }
-  ) => {
+  ): Promise<void> => {
     if (staffSession?.token) {
-      void fetch(apiUrl(`/api/products/${encodeURIComponent(variantId)}/barcode`), {
+      const res = await fetch(apiUrl(`/api/products/${encodeURIComponent(variantId)}/barcode`), {
         method: 'PATCH',
         headers: staffHeaders(),
         body: JSON.stringify(payload),
-      })
-        .then(async (res) => {
-          if (res.ok) await refreshBootstrap();
-        })
-        .catch(() => {});
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Gagal menyimpan barcode ke server.');
+      }
+      await refreshBootstrap();
+      return;
     }
     setVariants((prev) =>
       prev.map((v) => {
@@ -1723,6 +1725,7 @@ export default function App() {
                 <InventoryView
                   branches={branches}
                   selectedBranchId={selectedBranchId}
+                  storeName={storeSettings.storeName}
                   variants={variants}
                   stocks={stocks}
                   movements={movements}

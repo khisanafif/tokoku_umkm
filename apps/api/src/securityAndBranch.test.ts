@@ -282,3 +282,60 @@ test('resetDemoToCleanStore wipes demo coffee data, creates primary branch, and 
     if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
   }
 });
+
+test('Duplicate factoryBarcode and internal barcode registration are rejected on create and update', () => {
+  const filePath = makeTempStorePath('dup-barcode');
+  try {
+    const store = new PersistentStore(filePath);
+    const service = new BusinessService(store);
+    const snap = store.getSnapshot();
+    const first = snap.variants[0]!;
+    const second = snap.variants[1]!;
+
+    assert.ok(first.factoryBarcode, 'Seed variant 0 should have a factoryBarcode');
+
+    // Creating a new product with an existing factoryBarcode must fail
+    assert.throws(() => {
+      service.createProductVariant(
+        {
+          sku: 'TEST-DUP-BC-01',
+          factoryBarcode: first.factoryBarcode,
+          productName: 'Produk Duplikat',
+          category: 'Umum',
+          variantName: 'Standar',
+          accentHex: '#0F766E',
+          basePrice: '15000.00',
+          memberPrice: '14000.00',
+          wholesalePrice: '13000.00',
+          wholesaleMinQty: 5,
+          defaultCostPrice: '10000.00',
+          weightGrams: 200,
+          lengthCm: 10,
+          widthCm: 10,
+          heightCm: 10,
+          isPreorder: false,
+        },
+        ADMIN_ALL
+      );
+    }, /sudah digunakan/i);
+
+    // Updating second product to use first product's factoryBarcode must fail
+    assert.throws(() => {
+      service.updateProductVariant(
+        second.id,
+        { factoryBarcode: first.factoryBarcode, barcodeSource: 'FACTORY' },
+        ADMIN_ALL
+      );
+    }, /sudah terdaftar/i);
+
+    // Updating second product with a brand-new unique factoryBarcode must succeed
+    const updated = service.updateProductVariant(
+      second.id,
+      { factoryBarcode: '8991234567890', barcodeSource: 'FACTORY' },
+      ADMIN_ALL
+    );
+    assert.equal(updated.factoryBarcode, '8991234567890');
+  } finally {
+    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+  }
+});

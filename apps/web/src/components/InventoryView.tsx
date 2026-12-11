@@ -55,6 +55,7 @@ export interface ProductFormPayload {
 interface InventoryViewProps {
   branches: BranchItem[];
   selectedBranchId: string;
+  storeName?: string;
   variants: ProductVariantItem[];
   stocks: BranchStockItem[];
   movements: StockMovementItem[];
@@ -91,7 +92,7 @@ interface InventoryViewProps {
       barcode?: string;
       barcodeSource: BarcodeSourceType;
     }
-  ) => void;
+  ) => Promise<void> | void;
 }
 
 const ACCENT_PRESETS = ['#0F766E', '#1E293B', '#334155', '#92400E', '#1D4ED8', '#7C2D12'];
@@ -99,6 +100,7 @@ const ACCENT_PRESETS = ['#0F766E', '#1E293B', '#334155', '#92400E', '#1D4ED8', '
 export function InventoryView({
   branches,
   selectedBranchId,
+  storeName = 'Tokoku',
   variants,
   stocks,
   movements,
@@ -1742,11 +1744,12 @@ export function InventoryView({
           open={labelModalOpen}
           onClose={() => setLabelModalOpen(false)}
           branch={labelModalBranch}
+          storeName={storeName}
           variants={variants}
           initialVariantId={labelVariantId}
-          onUpdateVariantBarcode={(variantId, payload) => {
-            onUpdateVariantBarcode?.(variantId, payload);
-          }}
+          onUpdateVariantBarcode={(variantId, payload) =>
+            onUpdateVariantBarcode?.(variantId, payload)
+          }
         />
       )}
     </div>

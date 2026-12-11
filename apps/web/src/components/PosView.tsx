@@ -94,7 +94,7 @@ interface PosViewProps {
       barcode?: string;
       barcodeSource: BarcodeSourceType;
     }
-  ) => void;
+  ) => Promise<void> | void;
 }
 
 function createUniquePosTxCode(branchCode: string): string {
@@ -1468,6 +1468,7 @@ ${lastReceipt.payments.map((p) => `${p.method.padEnd(9)}: ${formatIDR(p.amount)}
         open={labelModalOpen}
         onClose={() => setLabelModalOpen(false)}
         branch={branch}
+        storeName={storeSettings.storeName}
         variants={variants}
         initialVariantId={labelVariantId}
         onUpdateVariantBarcode={onUpdateVariantBarcode}
