@@ -42,7 +42,7 @@ export function AnalyticsView({
   variants,
 }: AnalyticsViewProps) {
   const [searchQuery, setSearchQuery] = useState(
-    'Tren harga kopi arabika & tarif ekspedisi JNE SiCepat Indonesia 2026'
+    'Strategi promosi UMKM dan perbandingan ongkir kurir lokal Indonesia'
   );
   const [searchResult, setSearchResult] = useState<{
     text: string;
@@ -112,7 +112,7 @@ export function AnalyticsView({
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `niagaomni-laporan-${selectedBranchId.toLowerCase()}.csv`;
+    link.download = `tokoku-laporan-${selectedBranchId.toLowerCase()}.csv`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);

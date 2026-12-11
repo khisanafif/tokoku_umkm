@@ -1703,6 +1703,83 @@ export class BusinessService {
     });
   }
 
+  /**
+   * Records a daily UMKM operating expense (rent, electricity, packaging, wages, etc.)
+   * as an immutable balanced Double-Entry journal (Dr 6101 Expense / Cr 1101 Cash or 1102 Bank).
+   */
+  recordOperatingExpense(
+    input: {
+      branchId: string;
+      category: string;
+      description: string;
+      amount: DecimalStr;
+      paymentSource: 'CASH' | 'BANK';
+    },
+    session: StaffSessionInfo
+  ): { journal: JournalEntryItem } {
+    return this.store.transaction((draft) => {
+      const branch = draft.branches.find((b) => b.id === input.branchId);
+      if (!branch) throw new Error('Cabang pengeluaran tidak ditemukan.');
+
+      const normalizedAmount = decAdd(input.amount, '0.00');
+      if (decCompare(normalizedAmount, '0.00') <= 0) {
+        throw new Error('Nominal pengeluaran harus lebih dari Rp 0.');
+      }
+
+      const category = input.category.trim().slice(0, 48) || 'Operasional';
+      const desc = input.description.trim().slice(0, 180) || `Pengeluaran ${category}`;
+      const seq = draft.journals.length + 1;
+      const journalNumber = `JV-${new Date().getFullYear()}-${String(seq).padStart(4, '0')}`;
+      const creditCode = input.paymentSource === 'BANK' ? '1102' : '1101';
+      const creditName =
+        input.paymentSource === 'BANK' ? 'Bank / Rekening Toko' : 'Kas Cabang (Tunai)';
+
+      const journal: JournalEntryItem = {
+        id: `jrn-exp-${Date.now()}-${seq}`,
+        journalNumber,
+        branchId: branch.id,
+        branchName: branch.name,
+        entryDate: new Date().toISOString(),
+        description: `Pengeluaran ${category}: ${desc}`,
+        referenceType: 'OPERATING_EXPENSE',
+        referenceId: `EXP-${Date.now().toString().slice(-6)}`,
+        status: JournalStatus.POSTED,
+        totalDebit: normalizedAmount,
+        totalCredit: normalizedAmount,
+        lines: [
+          {
+            accountCode: '6101',
+            accountName: `Beban Operasional (${category})`,
+            accountType: AccountType.EXPENSE,
+            debit: normalizedAmount,
+            credit: '0.00',
+            memo: desc,
+          },
+          {
+            accountCode: creditCode,
+            accountName: creditName,
+            accountType: AccountType.ASSET,
+            debit: '0.00',
+            credit: normalizedAmount,
+            memo: `Pembayaran ${category} (${input.paymentSource})`,
+          },
+        ],
+      };
+
+      draft.journals.unshift(journal);
+      appendAuditDraft(
+        draft,
+        actorFromSession(session),
+        branch.id,
+        'OPERATING_EXPENSE_RECORDED',
+        'JournalEntry',
+        journal.journalNumber,
+        `Pengeluaran ${category} Rp ${normalizedAmount} (${input.paymentSource}): ${desc}`
+      );
+      return { journal };
+    });
+  }
+
   advanceOrderStatus(
     orderId: string,
     nextStatus: OrderStatus,

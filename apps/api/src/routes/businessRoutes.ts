@@ -621,7 +621,36 @@ export function createBusinessRouter(
     }
   );
 
-  // Accounting Journal Reversal
+  // Accounting Journal Reversal & Operating Expenses
+  router.post(
+    '/accounting/expenses',
+    requireStaff(staffAuth, ['ADMIN']),
+    (req, res) => {
+      const schema = z.object({
+        branchId: z.string().min(1).max(64),
+        category: z.string().min(2).max(48),
+        description: z.string().min(2).max(180),
+        amount: decimalStrSchema,
+        paymentSource: z.enum(['CASH', 'BANK']).default('CASH'),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({
+          error: parsed.error.issues[0]?.message || 'Data pengeluaran operasional tidak valid.',
+        });
+      }
+      try {
+        const session = (req as StaffAuthenticatedRequest).staffSession!;
+        const result = service.recordOperatingExpense(parsed.data, session);
+        res.status(201).json(result);
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Gagal mencatat pengeluaran operasional.',
+        });
+      }
+    }
+  );
+
   router.post(
     '/accounting/journals/:id/reverse',
     requireStaff(staffAuth, ['ADMIN']),

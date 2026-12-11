@@ -96,6 +96,11 @@ export function createApp(options: CreateAppOptions = {}): NiagaOmniAppBundle {
     windowMs: 15 * 60 * 1000,
   });
 
+  const publicLookupRateLimiter = new SlidingWindowRateLimiter({
+    maxAttempts: 30,
+    windowMs: 15 * 60 * 1000,
+  });
+
   const businessService = new BusinessService(persistentStore);
 
   const app = express();
@@ -203,6 +208,25 @@ export function createApp(options: CreateAppOptions = {}): NiagaOmniAppBundle {
       res.setHeader('Retry-After', String(check.retryAfterSeconds));
       return res.status(429).json({
         error: 'Terlalu banyak permintaan checkout dalam waktu singkat. Coba lagi beberapa saat.',
+        retryAfterSeconds: check.retryAfterSeconds,
+      });
+    }
+    return next();
+  });
+
+  // Rate-limit public order lookup to prevent enumeration/scraping
+  app.use('/api/orders/lookup', (req, res, next) => {
+    if (req.method !== 'GET') return next();
+    const forwarded = req.headers['x-forwarded-for'];
+    const ip =
+      typeof forwarded === 'string' && forwarded.trim()
+        ? forwarded.split(',')[0].trim()
+        : req.ip || req.socket.remoteAddress || 'unknown';
+    const check = publicLookupRateLimiter.recordFailure(`lookup:${ip}`);
+    if (!check.allowed) {
+      res.setHeader('Retry-After', String(check.retryAfterSeconds));
+      return res.status(429).json({
+        error: 'Terlalu banyak pencarian pesanan. Coba lagi beberapa menit lagi.',
         retryAfterSeconds: check.retryAfterSeconds,
       });
     }

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Barcode,
+  Camera,
   CloudOff,
   Loader2,
   Minus,
@@ -50,6 +51,10 @@ import {
 import { posDb, type OfflinePosQueueRecord } from '../lib/posDb';
 import { OrderReceiptModal } from './OrderReceiptModal';
 import { ProductLabelModal } from './ProductLabelModal';
+import {
+  CameraBarcodeScannerModal,
+  playCashierBeep,
+} from './CameraBarcodeScannerModal';
 import type {
   BranchItem,
   BranchStockItem,
@@ -68,6 +73,7 @@ interface PosViewProps {
   shifts: PosShiftItem[];
   storeSettings?: StoreSettings;
   cashierDefaultName?: string;
+  hasBottomNav?: boolean;
   onOpenShift: (branchId: string, cashierName: string, openingCash: string) => Promise<void> | void;
   onCloseShift: (shiftId: string, actualClosingCash: string) => Promise<void> | void;
   onCompletePosOrder: (order: OrderItemRecord, shiftId: string) => void;
@@ -113,6 +119,7 @@ export function PosView({
   shifts,
   storeSettings = DEFAULT_STORE_SETTINGS,
   cashierDefaultName = '',
+  hasBottomNav = false,
   onOpenShift,
   onCloseShift,
   onCompletePosOrder,
@@ -128,6 +135,7 @@ export function PosView({
   const [labelModalOpen, setLabelModalOpen] = useState(false);
   const [labelVariantId, setLabelVariantId] = useState<string | null>(null);
   const [receiptModalOpen, setReceiptModalOpen] = useState(false);
+  const [cameraScanOpen, setCameraScanOpen] = useState(false);
   const barcodeInputRef = useRef<HTMLInputElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const receiptSectionRef = useRef<HTMLDivElement | null>(null);
@@ -346,21 +354,18 @@ export function PosView({
     setLabelModalOpen(true);
   };
 
-  const handleBarcodeSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const raw = barcodeInput.trim();
-    if (!raw) return;
-
+  const processScannedCode = (raw: string): string => {
     const matched = matchScannedVariant(readyVariants, raw);
     if (!matched) {
-      setPosError(
-        `Kode "${raw}" tidak cocok dengan barcode pabrik, barcode toko, SKU, atau ID produk Ready-Stock.`
-      );
+      playCashierBeep('error');
+      const errMsg = `Kode "${raw}" tidak cocok dengan barcode pabrik, barcode toko, SKU, atau ID produk Ready-Stock.`;
+      setPosError(errMsg);
       setLastScanNotice(null);
-      return;
+      return `Tidak ditemukan: ${raw}`;
     }
 
     addVariantToPosCart(matched.variant.id);
+    playCashierBeep('success');
     const sourceText =
       matched.matchedBy === 'FACTORY_BARCODE'
         ? 'Barcode Pabrik'
@@ -369,9 +374,17 @@ export function PosView({
           : matched.matchedBy === 'SKU'
             ? 'SKU'
             : 'ID Produk';
-    setLastScanNotice(
-      `Berhasil scan (${sourceText}): ${matched.variant.productName} [${matched.variant.productId} · ${matched.variant.sku}]`
-    );
+    const notice = `Berhasil scan (${sourceText}): ${matched.variant.productName} [${matched.variant.productId} · ${matched.variant.sku}]`;
+    setLastScanNotice(notice);
+    return `+1 ${matched.variant.productName} (${formatIDR(matched.variant.basePrice)})`;
+  };
+
+  const handleBarcodeSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const raw = barcodeInput.trim();
+    if (!raw) return;
+
+    processScannedCode(raw);
     setBarcodeInput('');
     barcodeInputRef.current?.focus();
   };
@@ -884,9 +897,9 @@ export function PosView({
 
             {inputMode === 'scan' ? (
               <div className="space-y-2.5">
-                <form onSubmit={handleBarcodeSubmit} className="flex gap-2.5">
-                  <div className="relative flex-1">
-                    <Barcode className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                <form onSubmit={handleBarcodeSubmit} className="flex flex-wrap sm:flex-nowrap gap-2">
+                  <div className="relative flex-1 min-w-[180px]">
+                    <Barcode className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
                     <label htmlFor="pos-barcode-input" className="sr-only">
                       Scan Barcode Pabrik, Barcode Toko, SKU, atau ID Produk
                     </label>
@@ -896,16 +909,26 @@ export function PosView({
                       type="text"
                       value={barcodeInput}
                       onChange={(e) => setBarcodeInput(e.target.value)}
-                      placeholder="Scan barcode pabrik / toko atau ketik SKU / ID lalu Enter..."
-                      className="w-full pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-md font-mono focus:outline-none focus:ring-2 focus:ring-teal-600"
+                      placeholder="Scan barcode atau ketik SKU / ID lalu Enter..."
+                      className="w-full min-h-[42px] pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-lg font-mono focus:outline-none focus:ring-2 focus:ring-teal-600"
                     />
                   </div>
-                  <button
-                    type="submit"
-                    className="px-4 py-2 text-sm font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-md whitespace-nowrap"
-                  >
-                    Scan / Tambah
-                  </button>
+                  <div className="flex gap-2 w-full sm:w-auto">
+                    <button
+                      type="button"
+                      onClick={() => setCameraScanOpen(true)}
+                      className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 min-h-[42px] px-3.5 py-2 text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg whitespace-nowrap"
+                    >
+                      <Camera className="w-4 h-4 shrink-0" />
+                      Scan Kamera
+                    </button>
+                    <button
+                      type="submit"
+                      className="flex-1 sm:flex-none min-h-[42px] px-4 py-2 text-sm font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg whitespace-nowrap"
+                    >
+                      Tambah
+                    </button>
+                  </div>
                 </form>
 
                 {lastScanNotice && (
@@ -1440,8 +1463,12 @@ ${lastReceipt.payments.map((p) => `${p.method.padEnd(9)}: ${formatIDR(p.amount)}
 
       {/* Sticky Bottom Summary Bar on Mobile/Tablet (< lg) */}
       {cartLines.length > 0 && (
-        <div className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur border-t border-slate-200 px-4 py-3 shadow-lg">
-          <div className="flex items-center justify-between gap-3 max-w-2xl mx-auto">
+        <div
+          className={`lg:hidden fixed inset-x-0 z-30 bg-white/95 backdrop-blur border-t border-slate-200 px-4 py-2.5 shadow-lg no-print ${
+            hasBottomNav ? 'bottom-[58px]' : 'bottom-0'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2 max-w-2xl mx-auto">
             <div className="min-w-0">
               <div className="text-[11px] text-slate-500">
                 {cartLines.reduce((acc, l) => acc + l.qty, 0)} item di keranjang POS
@@ -1450,16 +1477,27 @@ ${lastReceipt.payments.map((p) => `${p.method.padEnd(9)}: ${formatIDR(p.amount)}
                 {formatIDR(grandTotal)}
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() =>
-                receiptSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-              }
-              className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg whitespace-nowrap shrink-0"
-            >
-              <ShoppingBag className="w-3.5 h-3.5" />
-              Lihat Struk &amp; Bayar
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setCameraScanOpen(true)}
+                aria-label="Scan barcode kamera"
+                className="inline-flex items-center justify-center gap-1 min-h-[40px] px-3 py-2 text-xs font-semibold text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-lg whitespace-nowrap"
+              >
+                <Camera className="w-4 h-4" />
+                <span className="hidden xs:inline">Scan</span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  receiptSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                }
+                className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg whitespace-nowrap"
+              >
+                <ShoppingBag className="w-3.5 h-3.5" />
+                Bayar
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -1472,6 +1510,15 @@ ${lastReceipt.payments.map((p) => `${p.method.padEnd(9)}: ${formatIDR(p.amount)}
         variants={variants}
         initialVariantId={labelVariantId}
         onUpdateVariantBarcode={onUpdateVariantBarcode}
+      />
+
+      <CameraBarcodeScannerModal
+        open={cameraScanOpen}
+        onClose={() => setCameraScanOpen(false)}
+        onDetected={processScannedCode}
+        continuous={true}
+        title="Scan Barcode Kasir (Kamera HP)"
+        subtitle="Scan beruntun beberapa barang sekaligus, otomatis masuk keranjang."
       />
 
       <OrderReceiptModal

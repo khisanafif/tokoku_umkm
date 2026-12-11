@@ -339,3 +339,42 @@ test('Duplicate factoryBarcode and internal barcode registration are rejected on
     if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
   }
 });
+
+test('recordOperatingExpense posts balanced GL (Dr 6101 / Cr 1101 or 1102) and rejects non-positive amounts', () => {
+  const filePath = makeTempStorePath('operating-expense');
+  try {
+    const store = new PersistentStore(filePath);
+    const service = new BusinessService(store);
+
+    const { journal } = service.recordOperatingExpense(
+      {
+        branchId: 'br-jkt-01',
+        category: 'Listrik & Air',
+        description: 'Token listrik toko bulan ini',
+        amount: '250000.00',
+        paymentSource: 'CASH',
+      },
+      ADMIN_ALL
+    );
+
+    assert.equal(journal.totalDebit, '250000.00');
+    assert.equal(journal.totalCredit, '250000.00');
+    assert.equal(journal.lines.some((l) => l.accountCode === '6101' && l.debit === '250000.00'), true);
+    assert.equal(journal.lines.some((l) => l.accountCode === '1101' && l.credit === '250000.00'), true);
+
+    assert.throws(() => {
+      service.recordOperatingExpense(
+        {
+          branchId: 'br-jkt-01',
+          category: 'Sewa',
+          description: 'Invalid zero',
+          amount: '0.00',
+          paymentSource: 'BANK',
+        },
+        ADMIN_ALL
+      );
+    }, /lebih dari Rp 0/i);
+  } finally {
+    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+  }
+});

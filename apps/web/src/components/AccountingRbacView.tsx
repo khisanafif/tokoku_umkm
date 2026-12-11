@@ -3,6 +3,8 @@ import {
   BookOpen,
   Download,
   FileBarChart2,
+  Loader2,
+  PlusCircle,
   Printer,
   RotateCcw,
   X,
@@ -35,6 +37,13 @@ interface AccountingRbacViewProps {
   journals: JournalEntryItem[];
   auditLogs: AuditLogItem[];
   onReverseJournal: (journalId: string) => Promise<void> | void;
+  onRecordExpense?: (payload: {
+    branchId: string;
+    category: string;
+    description: string;
+    amount: string;
+    paymentSource: 'CASH' | 'BANK';
+  }) => Promise<void>;
 }
 
 function downloadCsvFile(filename: string, csvContent: string) {
@@ -58,10 +67,20 @@ export function AccountingRbacView({
   journals,
   auditLogs,
   onReverseJournal,
+  onRecordExpense,
 }: AccountingRbacViewProps) {
   const [activeTab, setActiveTab] = useState<'REPORTS' | 'JOURNALS' | 'RBAC'>('REPORTS');
   const [journalFilter, setJournalFilter] = useState<'ALL' | 'POSTED' | 'REVERSED'>('ALL');
   const [journalBusyId, setJournalBusyId] = useState<string | null>(null);
+  const [expOpen, setExpOpen] = useState(false);
+  const [expBranchId, setExpBranchId] = useState(
+    selectedBranchId !== 'ALL' ? selectedBranchId : branches[0]?.id ?? ''
+  );
+  const [expCategory, setExpCategory] = useState('Listrik & Air');
+  const [expSource, setExpSource] = useState<'CASH' | 'BANK'>('CASH');
+  const [expAmount, setExpAmount] = useState('');
+  const [expDescription, setExpDescription] = useState('');
+  const [expBusy, setExpBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(
     null
   );
@@ -132,6 +151,46 @@ export function AccountingRbacView({
     }
   };
 
+  const handleExpenseSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onRecordExpense) return;
+    const numeric = Number(expAmount.replace(/[^0-9]/g, ''));
+    const targetBranch =
+      selectedBranchId !== 'ALL' ? selectedBranchId : expBranchId || branches[0]?.id || '';
+    if (!targetBranch || !numeric || numeric <= 0 || !expDescription.trim()) {
+      setFeedback({
+        type: 'error',
+        message: 'Lengkapi cabang, nominal pengeluaran (> 0), dan keterangan.',
+      });
+      return;
+    }
+    setExpBusy(true);
+    setFeedback(null);
+    try {
+      await onRecordExpense({
+        branchId: targetBranch,
+        category: expCategory,
+        description: expDescription.trim(),
+        amount: numeric.toFixed(2),
+        paymentSource: expSource,
+      });
+      setExpAmount('');
+      setExpDescription('');
+      setExpOpen(false);
+      setFeedback({
+        type: 'success',
+        message: `Pengeluaran ${expCategory} sebesar ${formatIDR(numeric.toFixed(2))} dicatat & langsung memengaruhi Laba Bersih.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Gagal mencatat pengeluaran.',
+      });
+    } finally {
+      setExpBusy(false);
+    }
+  };
+
   const netProfitIsNegative = decCompare(incomeStatement.netProfit, '0.00') < 0;
 
   return (
@@ -146,7 +205,18 @@ export function AccountingRbacView({
           </p>
         </div>
 
-        <div className="inline-flex items-center p-1 bg-slate-100 border border-slate-200 rounded-md max-w-full overflow-x-auto">
+        <div className="flex flex-wrap items-center gap-2">
+          {onRecordExpense && (
+            <button
+              type="button"
+              onClick={() => setExpOpen((v) => !v)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md whitespace-nowrap"
+            >
+              <PlusCircle className="w-3.5 h-3.5" />
+              {expOpen ? 'Tutup Form Pengeluaran' : 'Catat Pengeluaran'}
+            </button>
+          )}
+          <div className="inline-flex items-center p-1 bg-slate-100 border border-slate-200 rounded-md max-w-full overflow-x-auto">
           <button
             type="button"
             onClick={() => setActiveTab('REPORTS')}
@@ -174,8 +244,110 @@ export function AccountingRbacView({
           >
             Staf &amp; Audit
           </button>
+          </div>
         </div>
       </div>
+
+      {/* Quick UMKM Operating Expense Form */}
+      {expOpen && onRecordExpense && (
+        <form
+          onSubmit={handleExpenseSubmit}
+          className="bg-white border border-teal-200 rounded-xl p-4 sm:p-5 space-y-3 shadow-xs no-print"
+        >
+          <div className="flex items-center justify-between">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900">
+                Catat Pengeluaran Operasional Toko
+              </h2>
+              <p className="text-xs text-slate-500">
+                Otomatis tercatat sebagai Beban Operasional (6101) dan mengurangi Kas/Bank &amp; Laba Bersih.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setExpOpen(false)}
+              className="p-1 text-slate-400 hover:text-slate-700"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Cabang</label>
+              <select
+                value={selectedBranchId !== 'ALL' ? selectedBranchId : expBranchId}
+                disabled={selectedBranchId !== 'ALL'}
+                onChange={(e) => setExpBranchId(e.target.value)}
+                className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-md disabled:bg-slate-100"
+              >
+                {branches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name} ({b.code})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Kategori</label>
+              <select
+                value={expCategory}
+                onChange={(e) => setExpCategory(e.target.value)}
+                className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-md"
+              >
+                <option value="Listrik & Air">Listrik &amp; Air</option>
+                <option value="Sewa Tempat">Sewa Tempat</option>
+                <option value="Gaji Karyawan">Gaji Karyawan</option>
+                <option value="Bahan & Kemasan">Bahan &amp; Kemasan</option>
+                <option value="Transportasi & Kurir">Transportasi &amp; Kurir</option>
+                <option value="Promosi & Iklan">Promosi &amp; Iklan</option>
+                <option value="Operasional Lainnya">Operasional Lainnya</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Sumber Dana</label>
+              <select
+                value={expSource}
+                onChange={(e) => setExpSource(e.target.value as 'CASH' | 'BANK')}
+                className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-md"
+              >
+                <option value="CASH">Kas Tunai (1101)</option>
+                <option value="BANK">Rekening Bank (1102)</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Nominal (Rp)</label>
+              <input
+                type="number"
+                required
+                min="1"
+                value={expAmount}
+                onChange={(e) => setExpAmount(e.target.value)}
+                placeholder="Contoh: 150000"
+                className="w-full px-3 py-2 text-xs font-mono border border-slate-300 rounded-md"
+              />
+            </div>
+          </div>
+          <div className="flex flex-col sm:flex-row gap-2.5">
+            <input
+              type="text"
+              required
+              maxLength={180}
+              value={expDescription}
+              onChange={(e) => setExpDescription(e.target.value)}
+              placeholder="Keterangan singkat (mis: Beli token listrik ruko bulan ini / plastik kemasan)"
+              className="flex-1 px-3 py-2 text-xs border border-slate-300 rounded-md"
+            />
+            <button
+              type="submit"
+              disabled={expBusy}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-60 rounded-md whitespace-nowrap"
+            >
+              {expBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              Simpan Pengeluaran
+            </button>
+          </div>
+        </form>
+      )}
 
       {feedback && (
         <div

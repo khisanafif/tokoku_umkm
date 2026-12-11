@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Barcode,
+  Camera,
   Check,
   Download,
   ImageDown,
@@ -20,6 +21,7 @@ import {
   type BarcodeSourceType,
 } from '@tokoku/shared/barcode';
 import { BarcodeSvg } from './BarcodeSvg';
+import { CameraBarcodeScannerModal } from './CameraBarcodeScannerModal';
 import type { BranchItem, ProductVariantItem } from '@tokoku/shared/types';
 
 export type StickerSizePreset = '50x30' | '58x40' | '70x40' | 'A4_GRID';
@@ -111,6 +113,7 @@ export function ProductLabelModal({
   const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [savingBarcode, setSavingBarcode] = useState(false);
+  const [cameraScanOpen, setCameraScanOpen] = useState(false);
 
   const selectedVariant = useMemo(
     () => variants.find((v) => v.id === selectedVariantId) ?? variants[0] ?? null,
@@ -450,15 +453,24 @@ export function ProductLabelModal({
                   >
                     Kode Barcode Bawaan Pabrik (EAN-13 / UPC / Code128)
                   </label>
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap sm:flex-nowrap gap-2">
                     <input
                       id="factory-barcode-input"
                       type="text"
                       value={factoryBarcodeDraft}
                       onChange={(e) => setFactoryBarcodeDraft(e.target.value)}
                       placeholder="Scan atau ketik barcode kemasan pabrik..."
-                      className="flex-1 px-3 py-2 text-xs font-mono border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
+                      className="flex-1 min-w-[160px] px-3 py-2 text-xs font-mono border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
                     />
+                    <button
+                      type="button"
+                      onClick={() => setCameraScanOpen(true)}
+                      title="Scan barcode kemasan pakai kamera HP"
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-md whitespace-nowrap"
+                    >
+                      <Camera className="w-3.5 h-3.5" />
+                      Kamera
+                    </button>
                     <button
                       type="button"
                       disabled={savingBarcode}
@@ -778,6 +790,20 @@ export function ProductLabelModal({
           </div>
         </div>
       </div>
+      <CameraBarcodeScannerModal
+        open={cameraScanOpen}
+        onClose={() => setCameraScanOpen(false)}
+        continuous={false}
+        title="Scan Barcode Kemasan Pabrik"
+        subtitle="Arahkan kamera HP ke barcode pada kemasan untuk mendaftarkan otomatis."
+        onDetected={(code) => {
+          setFactoryBarcodeDraft(code);
+          setBarcodeSource('FACTORY');
+          setSaveError(null);
+          setSaveFeedback(`Kode "${code}" terbaca dari kamera. Klik "Simpan" untuk mendaftarkan.`);
+          return `Terbaca: ${code}`;
+        }}
+      />
     </div>
   );
 

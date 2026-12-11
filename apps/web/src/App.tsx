@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   ArrowLeft,
@@ -59,21 +59,48 @@ import {
 import type { OfflinePosQueueRecord } from './lib/posDb';
 import { apiUrl } from './lib/apiClient';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { AnalyticsView } from './components/AnalyticsView';
 import {
   StorefrontView,
   type StorefrontCheckoutPayload,
   type StorefrontTab,
 } from './components/StorefrontView';
-import { PosView } from './components/PosView';
-import { InventoryView, type ProductFormPayload } from './components/InventoryView';
-import { WhatsAppView } from './components/WhatsAppView';
-import { AccountingRbacView } from './components/AccountingRbacView';
-import { IntegrationsSchemaView } from './components/IntegrationsSchemaView';
-import { StoreSettingsView, type ResetDemoStorePayload } from './components/StoreSettingsView';
+import type { ProductFormPayload } from './components/InventoryView';
+import type { ResetDemoStorePayload } from './components/StoreSettingsView';
 import { StaffLoginModal, type ActiveStaffSession } from './components/StaffLoginModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
+
+// Lazy-load staff/admin portals so customers on mobile Storefront never download Recharts, Accounting, or POS bundles
+const AnalyticsView = lazy(() =>
+  import('./components/AnalyticsView').then((m) => ({ default: m.AnalyticsView }))
+);
+const PosView = lazy(() =>
+  import('./components/PosView').then((m) => ({ default: m.PosView }))
+);
+const InventoryView = lazy(() =>
+  import('./components/InventoryView').then((m) => ({ default: m.InventoryView }))
+);
+const WhatsAppView = lazy(() =>
+  import('./components/WhatsAppView').then((m) => ({ default: m.WhatsAppView }))
+);
+const AccountingRbacView = lazy(() =>
+  import('./components/AccountingRbacView').then((m) => ({ default: m.AccountingRbacView }))
+);
+const IntegrationsSchemaView = lazy(() =>
+  import('./components/IntegrationsSchemaView').then((m) => ({ default: m.IntegrationsSchemaView }))
+);
+const StoreSettingsView = lazy(() =>
+  import('./components/StoreSettingsView').then((m) => ({ default: m.StoreSettingsView }))
+);
+
+function ViewLoadingFallback() {
+  return (
+    <div className="py-16 flex flex-col items-center justify-center gap-2 text-xs text-slate-500">
+      <div className="w-6 h-6 rounded-full border-2 border-teal-600 border-t-transparent animate-spin" />
+      <span>Memuat modul...</span>
+    </div>
+  );
+}
 import type {
   AuditLogItem,
   BranchItem,
@@ -671,6 +698,26 @@ export default function App() {
       throw new Error(data.error || 'Gagal mereset data demo.');
     }
     setSelectedBranchId('ALL');
+    await refreshBootstrap();
+  };
+
+  const handleRecordOperatingExpense = async (payload: {
+    branchId: string;
+    category: string;
+    description: string;
+    amount: string;
+    paymentSource: 'CASH' | 'BANK';
+  }): Promise<void> => {
+    const res = await fetch(apiUrl('/api/accounting/expenses'), {
+      method: 'POST',
+      headers: staffHeaders(),
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Gagal mencatat pengeluaran operasional.');
+    }
+    if (data.journal) void persistJournalToFirestore(data.journal).catch(() => {});
     await refreshBootstrap();
   };
 
@@ -1322,26 +1369,32 @@ export default function App() {
                   <MonitorSmartphone className="w-4 h-4" />
                 </span>
                 <span className="text-sm font-bold text-slate-900 whitespace-nowrap">
-                  NiagaOmni · Kasir
+                  {storeSettings.storeName} · Kasir
                 </span>
               </div>
 
               <span className="text-slate-300 hidden sm:inline">|</span>
 
-              <select
-                aria-label="Pilih cabang kasir"
-                value={activePosBranch.id}
-                onChange={(e) => setSelectedBranchId(e.target.value)}
-                className="px-2.5 py-1.5 text-xs font-medium bg-slate-50 border border-slate-300 rounded-md text-slate-900 max-w-[180px]"
-              >
-                {branches
-                  .filter((b) => b.isActive)
-                  .map((b) => (
-                    <option key={b.id} value={b.id}>
-                      {b.code} — {b.city}
-                    </option>
-                  ))}
-              </select>
+              {staffSession.branchId && staffSession.branchId !== 'ALL' ? (
+                <span className="px-2.5 py-1 text-xs font-semibold bg-teal-50 border border-teal-200 text-teal-900 rounded-md truncate max-w-[200px]">
+                  {activePosBranch.code} — {activePosBranch.city}
+                </span>
+              ) : (
+                <select
+                  aria-label="Pilih cabang kasir"
+                  value={activePosBranch.id}
+                  onChange={(e) => setSelectedBranchId(e.target.value)}
+                  className="px-2.5 py-1.5 text-xs font-medium bg-slate-50 border border-slate-300 rounded-md text-slate-900 max-w-[180px]"
+                >
+                  {branches
+                    .filter((b) => b.isActive)
+                    .map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.code} — {b.city}
+                      </option>
+                    ))}
+                </select>
+              )}
             </div>
 
             <div className="flex items-center gap-3 shrink-0">
@@ -1366,7 +1419,8 @@ export default function App() {
           </header>
 
           <main className="flex-1 p-4 sm:p-6 max-w-[1440px] w-full mx-auto">
-            <PosView
+            <Suspense fallback={<ViewLoadingFallback />}>
+              <PosView
               branch={activePosBranch}
               variants={variants}
               stocks={stocks}
@@ -1380,6 +1434,7 @@ export default function App() {
               onSyncOfflineBatch={handleSyncOfflineBatch}
               onUpdateVariantBarcode={handleUpdateVariantBarcode}
             />
+            </Suspense>
           </main>
         </div>
       )}
@@ -1396,7 +1451,7 @@ export default function App() {
                   <PackageCheck className="w-4 h-4" />
                 </span>
                 <span className="text-sm font-bold text-slate-900 whitespace-nowrap">
-                  NiagaOmni · Restocker
+                  {storeSettings.storeName} · Restocker
                 </span>
               </div>
 
@@ -1447,6 +1502,7 @@ export default function App() {
           </header>
 
           <main className="flex-1 p-4 sm:p-6 max-w-[1360px] w-full mx-auto">
+            <Suspense fallback={<ViewLoadingFallback />}>
             {restockerTab === 'picking' ? (
               <WhatsAppView
                 staffToken={staffSession.token}
@@ -1481,6 +1537,7 @@ export default function App() {
                 onTransferStock={handleTransferStock}
               />
             )}
+            </Suspense>
           </main>
         </div>
       )}
@@ -1710,7 +1767,8 @@ export default function App() {
               </div>
             )}
 
-            <main className="flex-1 p-4 lg:p-8 max-w-[1360px] w-full mx-auto">
+            <main className="flex-1 p-4 pb-24 lg:p-8 max-w-[1360px] w-full mx-auto">
+              <Suspense fallback={<ViewLoadingFallback />}>
               {adminNav === 'analytics' && (
                 <AnalyticsView
                   staffToken={staffSession.token}
@@ -1768,6 +1826,7 @@ export default function App() {
                   journals={journals}
                   auditLogs={auditLogs}
                   onReverseJournal={handleReverseJournal}
+                  onRecordExpense={handleRecordOperatingExpense}
                 />
               )}
               {adminNav === 'settings' && (
@@ -1798,6 +1857,7 @@ export default function App() {
                   shifts={shifts}
                   storeSettings={storeSettings}
                   cashierDefaultName={staffSession.fullName}
+                  hasBottomNav={true}
                   onOpenShift={handleOpenShift}
                   onCloseShift={handleCloseShift}
                   onCompletePosOrder={(o, shfId) => handleCompleteOrder(o, shfId)}
@@ -1806,7 +1866,51 @@ export default function App() {
                   onUpdateVariantBarcode={handleUpdateVariantBarcode}
                 />
               )}
+              </Suspense>
             </main>
+
+            {/* Mobile Native-Style Bottom Navigation Bar for UMKM Admin on Phone */}
+            <nav
+              aria-label="Navigasi cepat mobile admin"
+              className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 px-2 py-1.5 grid grid-cols-5 gap-1 shadow-lg no-print"
+            >
+              {(
+                [
+                  { id: 'analytics', label: 'Beranda', icon: BarChart3 },
+                  { id: 'pos', label: 'Kasir', icon: MonitorSmartphone },
+                  { id: 'whatsapp', label: 'Pesanan', icon: MessageSquare },
+                  { id: 'inventory', label: 'Produk', icon: Boxes },
+                ] as const
+              ).map((tab) => {
+                const Icon = tab.icon;
+                const active = adminNav === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setAdminNav(tab.id)}
+                    className={`flex flex-col items-center justify-center py-1 rounded-xl text-[11px] font-semibold transition-colors ${
+                      active ? 'text-teal-700 bg-teal-50' : 'text-slate-500 hover:text-slate-900'
+                    }`}
+                  >
+                    <Icon className="w-4 h-4 mb-0.5" />
+                    <span>{tab.label}</span>
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                onClick={() => setMobileAdminNavOpen(true)}
+                className={`flex flex-col items-center justify-center py-1 rounded-xl text-[11px] font-semibold transition-colors ${
+                  adminNav === 'accounting' || adminNav === 'settings' || adminNav === 'integrations'
+                    ? 'text-teal-700 bg-teal-50'
+                    : 'text-slate-500 hover:text-slate-900'
+                }`}
+              >
+                <Menu className="w-4 h-4 mb-0.5" />
+                <span>Lainnya</span>
+              </button>
+            </nav>
           </div>
         </div>
       )}
