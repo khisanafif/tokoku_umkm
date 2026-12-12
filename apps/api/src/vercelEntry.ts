@@ -1,4 +1,4 @@
-import { getDefaultApp } from '../src/createApp';
+import { getDefaultApp } from './createApp';
 
 const app = getDefaultApp();
 

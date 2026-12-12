@@ -234,17 +234,24 @@ export class PersistentStore {
       const committedSnapshot = deepClone(draft);
       this.state = committedSnapshot;
       const driver = this.pgDriver;
-      this.pendingPgFlush = driver
-        .runAtomicTransaction((pgDraft) => {
-          Object.assign(pgDraft, deepClone(committedSnapshot));
-          return true;
-        })
+      const previousFlush = this.pendingPgFlush ?? Promise.resolve();
+      const nextFlush = previousFlush
+        .catch(() => undefined)
+        .then(() =>
+          driver.runAtomicTransaction((pgDraft) => {
+            Object.assign(pgDraft, deepClone(committedSnapshot));
+            return true;
+          })
+        )
         .then(({ state }) => {
           this.state = state;
         })
         .finally(() => {
-          this.pendingPgFlush = null;
+          if (this.pendingPgFlush === nextFlush) {
+            this.pendingPgFlush = null;
+          }
         });
+      this.pendingPgFlush = nextFlush;
     } else {
       this.persistAtomicallyToFile(draft);
       this.state = draft;

@@ -107,6 +107,31 @@ export function createApp(options: CreateAppOptions = {}): NiagaOmniAppBundle {
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '2mb' }));
 
+  // CORS middleware runs BEFORE DB sync so OPTIONS preflight never hits Postgres
+  // and 5xx/503 DB errors still include proper CORS headers.
+  app.use('/api', (req, res, next) => {
+    const rawOrigin = typeof req.headers.origin === 'string' ? req.headers.origin : '';
+    const normalizedOrigin = rawOrigin.replace(/\/+$/, '');
+    const allowsWildcard = allowedCorsOrigins.includes('*');
+    const isAllowed =
+      allowedCorsOrigins.length > 0 &&
+      (allowsWildcard || (normalizedOrigin !== '' && allowedCorsOrigins.includes(normalizedOrigin)));
+
+    if (isAllowed) {
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Origin', allowsWildcard ? '*' : normalizedOrigin);
+      res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization');
+      res.setHeader('Access-Control-Max-Age', '86400');
+    }
+
+    if (req.method === 'OPTIONS') {
+      return res.status(204).end();
+    }
+
+    return next();
+  });
+
   // Ensure fresh PostgreSQL state before every /api request & flush durable writes before responding
   app.use('/api', async (_req, res, next) => {
     try {
@@ -141,30 +166,6 @@ export function createApp(options: CreateAppOptions = {}): NiagaOmniAppBundle {
         });
       return res;
     }) as typeof res.json;
-
-    return next();
-  });
-
-  // CORS middleware for split Frontend / Backend Vercel deployments (configured via CORS_ORIGIN)
-  app.use('/api', (req, res, next) => {
-    const rawOrigin = typeof req.headers.origin === 'string' ? req.headers.origin : '';
-    const normalizedOrigin = rawOrigin.replace(/\/+$/, '');
-    const allowsWildcard = allowedCorsOrigins.includes('*');
-    const isAllowed =
-      allowedCorsOrigins.length > 0 &&
-      (allowsWildcard || (normalizedOrigin !== '' && allowedCorsOrigins.includes(normalizedOrigin)));
-
-    if (isAllowed) {
-      res.setHeader('Vary', 'Origin');
-      res.setHeader('Access-Control-Allow-Origin', allowsWildcard ? '*' : normalizedOrigin);
-      res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization');
-      res.setHeader('Access-Control-Max-Age', '86400');
-    }
-
-    if (req.method === 'OPTIONS') {
-      return res.status(204).end();
-    }
 
     return next();
   });

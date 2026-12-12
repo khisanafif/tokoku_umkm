@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "tsx watch src/server.ts",
     "start": "tsx src/server.ts",
-    "build": "prisma generate && tsc --noEmit",
+    "build": "prisma generate && tsc --noEmit && esbuild src/vercelEntry.ts --bundle --platform=node --format=esm --target=node20 --outfile=dist/vercel-app.mjs --external:express --external:@prisma/client --external:.prisma/client --external:@google/genai --external:dotenv --external:zod",
     "lint": "tsc --noEmit",
     "test": "node --import tsx --test src/*.test.ts",
     "db:generate": "prisma generate",
