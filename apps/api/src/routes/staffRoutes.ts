@@ -2,6 +2,7 @@ import express from 'express';
 import { z } from 'zod';
 import {
   normalizeUsername,
+  safeComparePlain,
   type StaffAuthStore,
   type StaffPortalRole,
 } from '../staffAuth';
@@ -41,7 +42,8 @@ function getClientIp(req: express.Request): string {
 
 export function createStaffRouter(
   staffAuth: StaffAuthStore,
-  loginRateLimiter: SlidingWindowRateLimiter
+  loginRateLimiter: SlidingWindowRateLimiter,
+  env: NodeJS.ProcessEnv = process.env
 ): express.Router {
   const router = express.Router();
 
@@ -50,6 +52,23 @@ export function createStaffRouter(
   });
 
   router.post('/setup', (req, res) => {
+    const isProduction = env.VERCEL === '1' || env.NODE_ENV === 'production';
+    const configuredSetupToken = env.STAFF_SETUP_TOKEN?.trim() || '';
+    const providedSetupToken = String(req.headers['x-setup-token'] ?? '').trim();
+
+    if (isProduction || configuredSetupToken.length > 0) {
+      if (
+        configuredSetupToken.length === 0 ||
+        !providedSetupToken ||
+        !safeComparePlain(providedSetupToken, configuredSetupToken)
+      ) {
+        return res.status(403).json({
+          error:
+            'Pembuatan akun admin publik dinonaktifkan. Atur ADMIN_USERNAME & ADMIN_PASSWORD di environment server.',
+        });
+      }
+    }
+
     try {
       const body = req.body ?? {};
       const result = staffAuth.setupInitialStaff({

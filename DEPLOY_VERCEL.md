@@ -14,6 +14,8 @@ Repositori ini menggunakan **npm workspaces**:
 3. Tambahkan Database permanen: buka tab **Storage** di project BE → **Create Database** → pilih **Neon Postgres** (atau **Supabase**) → hubungkan ke project BE (otomatis mengisi `DATABASE_URL` dan `DIRECT_URL`).
 4. Tambahkan **Environment Variables** di **Settings → Environment Variables**:
    - `STAFF_SESSION_SECRET` = string acak minimal 32 karakter (generate: `openssl rand -hex 32`)
+   - `ADMIN_USERNAME` = username admin utama (default: `admin`)
+   - `ADMIN_PASSWORD` = password admin utama yang kuat (wajib di production agar pembuatan akun publik terkunci)
    - `CORS_ORIGIN` = `*` *(sementara sampai URL FE jadi)*
    - `GEMINI_API_KEY` = API key Gemini *(opsional, jika memakai fitur AI)*
    - `GEMINI_MODEL_PRIMARY` = `gemini-2.5-flash` *(opsional)*

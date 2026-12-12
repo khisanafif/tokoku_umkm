@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import express from 'express';
 import { StaffAuthStore } from './staffAuth';
 import { PersistentStore } from './persistentStore';
 import { SlidingWindowRateLimiter } from './rateLimiter';
+import { createStaffRouter } from './routes/staffRoutes';
 
 test('StaffAuthStore requires initial setup when env passwords are not set, then locks atomically', () => {
   const store = new StaffAuthStore({ env: {} });
@@ -253,6 +255,32 @@ test('StaffAuthStore verifies HMAC-SHA256 stateless session tokens across server
     initialClaimed: persistedSnapshot.claimed,
   });
   assert.equal(instance3.verifyBearerToken(resellerSess.token), null);
+});
+
+test('POST /api/staff/setup is blocked in production unless a valid STAFF_SETUP_TOKEN header is supplied', async () => {
+  const store = new StaffAuthStore({ env: { VERCEL: '1' } });
+  const limiter = new SlidingWindowRateLimiter({ maxAttempts: 8, windowMs: 60_000 });
+  const app = express();
+  app.use(express.json());
+  app.use('/api/staff', createStaffRouter(store, limiter, { VERCEL: '1' }));
+
+  const server = app.listen(0);
+  try {
+    const addr = server.address();
+    assert.ok(addr && typeof addr === 'object');
+    const res = await fetch(`http://127.0.0.1:${addr.port}/api/staff/setup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        adminUsername: 'intruder',
+        adminPassword: 'Password123!',
+      }),
+    });
+    assert.equal(res.status, 403);
+    assert.equal(store.needsInitialSetup(), true);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });
 
 
