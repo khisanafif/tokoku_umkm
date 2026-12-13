@@ -14,6 +14,7 @@ import {
   Settings,
   ShoppingBag,
   Store,
+  User as UserIcon,
   X,
 } from 'lucide-react';
 import {
@@ -47,6 +48,7 @@ import {
   googleSignInCustomer,
   googleSignInWithWorkspace,
   initAuthListener,
+  isCustomFirebaseGoogleEnabled,
   persistAuditLogToFirestore,
   persistBranchToFirestore,
   persistJournalToFirestore,
@@ -66,6 +68,12 @@ import {
 import type { ProductFormPayload } from './components/InventoryView';
 import type { ResetDemoStorePayload } from './components/StoreSettingsView';
 import { StaffLoginModal, type ActiveStaffSession } from './components/StaffLoginModal';
+import {
+  CustomerLoginModal,
+  clearCustomerProfile,
+  loadSavedCustomerProfile,
+  type CustomerProfile,
+} from './components/CustomerLoginModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 
@@ -173,12 +181,24 @@ export default function App() {
   const [storefrontTab, setStorefrontTab] = useState<StorefrontTab>('CATALOG');
   const [cartOpen, setCartOpen] = useState(false);
   const [cartCount, setCartCount] = useState(0);
+  const [customerLoginOpen, setCustomerLoginOpen] = useState(false);
+  const [localCustomer, setLocalCustomer] = useState<CustomerProfile | null>(() =>
+    loadSavedCustomerProfile()
+  );
 
-  // Firebase Auth (Gmail for Customers; Google Workspace OAuth strictly inside Admin)
+  // Firebase Auth (optional Google Sign-In when VITE_FIREBASE_* set; Workspace OAuth inside Admin)
   const [user, setUser] = useState<User | null>(null);
   const [accessToken, setAccessToken] = useState<string | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+
+  const activeCustomer: CustomerProfile | null = user?.email
+    ? {
+        displayName: user.displayName || user.email.split('@')[0],
+        email: user.email,
+        whatsapp: localCustomer?.whatsapp,
+      }
+    : localCustomer;
 
   // Core Omnichannel State (hydrated from persistent backend /api/bootstrap)
   const [storeSettings, setStoreSettings] = useState<StoreSettings>(DEFAULT_STORE_SETTINGS);
@@ -268,7 +288,7 @@ export default function App() {
     async (overrideToken?: string | null, overrideEmail?: string | null) => {
       try {
         const token = overrideToken !== undefined ? overrideToken : staffSession?.token ?? null;
-        const email = overrideEmail !== undefined ? overrideEmail : user?.email ?? null;
+        const email = overrideEmail !== undefined ? overrideEmail : activeCustomer?.email ?? null;
         const params = new URLSearchParams();
         if (!token && email) {
           params.set('customerEmail', email);
@@ -308,7 +328,7 @@ export default function App() {
         // Offline fallback: keep current in-memory/seeded state
       }
     },
-    [staffSession?.token, user?.email]
+    [staffSession?.token, activeCustomer?.email]
   );
 
   useEffect(() => {
@@ -321,15 +341,22 @@ export default function App() {
     }
   }, [storeSettings.storeName]);
 
-  // Customer Gmail login (basic identity only, zero Workspace permissions)
-  const handleCustomerGmailSignIn = async () => {
+  // Open Customer Login Modal (Email/Nama + optional Google Sign-In when configured)
+  const handleOpenCustomerLogin = () => {
+    setAuthError(null);
+    setCustomerLoginOpen(true);
+  };
+
+  // Optional Google OAuth Sign-In for customers (only shown when VITE_FIREBASE_* is configured)
+  const handleCustomerGoogleOAuth = async () => {
     setAuthBusy(true);
     setAuthError(null);
     try {
       const res = await googleSignInCustomer();
       setUser(res.user);
+      setCustomerLoginOpen(false);
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Gagal masuk dengan Gmail.');
+      setAuthError(err instanceof Error ? err.message : 'Gagal masuk dengan Google.');
     } finally {
       setAuthBusy(false);
     }
@@ -350,10 +377,14 @@ export default function App() {
     }
   };
 
-  const handleGoogleSignOut = async () => {
-    await signOutUser();
-    setUser(null);
-    setAccessToken(null);
+  const handleCustomerSignOut = async () => {
+    clearCustomerProfile();
+    setLocalCustomer(null);
+    if (user) {
+      await signOutUser();
+      setUser(null);
+      setAccessToken(null);
+    }
   };
 
   const handleStaffLogout = async () => {
@@ -1247,14 +1278,14 @@ export default function App() {
                   )}
                 </button>
 
-                {user ? (
+                {activeCustomer ? (
                   <div className="flex items-center gap-1.5 sm:gap-2 pl-0.5 sm:pl-1">
                     <span className="hidden lg:inline text-xs font-medium text-slate-700 truncate max-w-[140px]">
-                      {user.displayName || user.email}
+                      {activeCustomer.displayName || activeCustomer.email}
                     </span>
                     <button
                       type="button"
-                      onClick={handleGoogleSignOut}
+                      onClick={handleCustomerSignOut}
                       className="inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium text-slate-600 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg whitespace-nowrap"
                     >
                       <LogOut className="w-3.5 h-3.5" />
@@ -1264,18 +1295,13 @@ export default function App() {
                 ) : (
                   <button
                     type="button"
-                    onClick={handleCustomerGmailSignIn}
+                    onClick={handleOpenCustomerLogin}
                     disabled={authBusy}
                     className="inline-flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-2 text-xs sm:text-sm font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg whitespace-nowrap disabled:opacity-60"
                   >
-                    <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                      <path
-                        fill="#EA4335"
-                        d="M12 10.2v3.9h5.5c-.2 1.3-1.5 3.8-5.5 3.8-3.3 0-6-2.7-6-6s2.7-6 6-6c1.9 0 3.1.8 3.8 1.5l2.6-2.5C17.3 3.3 14.7 2.4 12 2.4 6.7 2.4 2.4 6.7 2.4 12s4.3 9.6 9.6 9.6c5.5 0 9.2-3.9 9.2-9.4 0-.6-.1-1.1-.2-1.6H12z"
-                      />
-                    </svg>
+                    <UserIcon className="w-3.5 h-3.5 shrink-0" />
                     <span className="sm:hidden">Masuk</span>
-                    <span className="hidden sm:inline">Masuk Gmail</span>
+                    <span className="hidden sm:inline">Masuk Pelanggan</span>
                   </button>
                 )}
 
@@ -1339,11 +1365,15 @@ export default function App() {
               onCartOpenChange={setCartOpen}
               onCartCountChange={setCartCount}
               customerUser={
-                user
-                  ? { displayName: user.displayName, email: user.email }
+                activeCustomer
+                  ? {
+                      displayName: activeCustomer.displayName,
+                      email: activeCustomer.email,
+                      whatsapp: activeCustomer.whatsapp,
+                    }
                   : null
               }
-              onCustomerGmailSignIn={handleCustomerGmailSignIn}
+              onCustomerGmailSignIn={handleOpenCustomerLogin}
               onCompleteOrder={(o) => handleCompleteOrder(o)}
               onSubmitCheckout={handleStorefrontCheckout}
             />
@@ -1936,6 +1966,21 @@ export default function App() {
           onAuthenticated={handleStaffAuthenticated}
         />
       )}
+
+      {/* Customer Login Modal (Nama + Email/WhatsApp + Optional Google Sign-In) */}
+      <CustomerLoginModal
+        open={customerLoginOpen}
+        onClose={() => setCustomerLoginOpen(false)}
+        onSaveProfile={(profile) => {
+          setLocalCustomer(profile);
+          setAuthError(null);
+        }}
+        googleEnabled={isCustomFirebaseGoogleEnabled()}
+        googleBusy={authBusy}
+        googleError={authError}
+        onGoogleSignIn={handleCustomerGoogleOAuth}
+        storeName={storeSettings.storeName}
+      />
 
       {/* Global PWA Offline Indicator */}
       <OfflineIndicator />

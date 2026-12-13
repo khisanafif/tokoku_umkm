@@ -99,7 +99,7 @@ interface StorefrontViewProps {
   cartOpen: boolean;
   onCartOpenChange: (open: boolean) => void;
   onCartCountChange?: (count: number) => void;
-  customerUser: { displayName: string | null; email: string | null } | null;
+  customerUser: { displayName: string | null; email: string | null; whatsapp?: string | null } | null;
   onCustomerGmailSignIn: () => void;
   onCompleteOrder: (order: OrderItemRecord) => void;
   onSubmitCheckout?: (payload: StorefrontCheckoutPayload) => Promise<OrderItemRecord>;
@@ -237,7 +237,10 @@ export function StorefrontView({
     if (customerUser?.displayName && !customerName) {
       setCustomerName(customerUser.displayName);
     }
-  }, [customerUser, customerName]);
+    if (customerUser?.whatsapp && !customerWhatsapp) {
+      setCustomerWhatsapp(customerUser.whatsapp);
+    }
+  }, [customerUser, customerName, customerWhatsapp]);
 
   const totalCartItems = useMemo(
     () => cart.reduce((acc, item) => acc + item.qty, 0),
@@ -844,8 +847,8 @@ export function StorefrontView({
             <div className="bg-white border border-dashed border-slate-300 rounded-xl p-12 text-center space-y-3">
               <p className="text-sm text-slate-600">
                 {customerUser?.email
-                  ? 'Belum ada pesanan yang terhubung dengan akun Gmail Anda.'
-                  : 'Masuk dengan Gmail atau lacak menggunakan Kode Pesanan & Nomor WhatsApp Anda di atas.'}
+                  ? 'Belum ada pesanan yang terhubung dengan email Anda.'
+                  : 'Masuk dengan Email Anda atau lacak menggunakan Kode Pesanan & Nomor WhatsApp di atas.'}
               </p>
               <div className="flex items-center justify-center gap-2">
                 {!customerUser && (
@@ -854,7 +857,7 @@ export function StorefrontView({
                     onClick={onCustomerGmailSignIn}
                     className="px-4 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg"
                   >
-                    Masuk Gmail
+                    Masuk Pelanggan
                   </button>
                 )}
                 <button
@@ -1364,14 +1367,14 @@ export function StorefrontView({
               {!customerUser && (
                 <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 flex items-center justify-between gap-3">
                   <span className="text-xs text-slate-600">
-                    Masuk dengan Gmail untuk simpan riwayat pesanan.
+                    Masuk dengan Email untuk isi otomatis &amp; simpan riwayat pesanan.
                   </span>
                   <button
                     type="button"
                     onClick={onCustomerGmailSignIn}
                     className="px-3 py-1.5 text-xs font-medium text-teal-800 bg-white border border-slate-300 hover:bg-slate-100 rounded-md whitespace-nowrap"
                   >
-                    Masuk Gmail
+                    Masuk
                   </button>
                 </div>
               )}

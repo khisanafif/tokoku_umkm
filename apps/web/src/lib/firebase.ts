@@ -18,7 +18,7 @@ import {
   setDoc,
   where,
 } from 'firebase/firestore';
-import firebaseConfig from '../../firebase-applet-config.json';
+import firebaseConfigJson from '../../firebase-applet-config.json';
 import type {
   AuditLogItem,
   BranchItem,
@@ -28,9 +28,39 @@ import type {
   StockMovementItem,
 } from '@tokoku/shared/types';
 
+function resolveEnv(key: string): string {
+  const val = (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.[key];
+  return typeof val === 'string' ? val.trim() : '';
+}
+
+const customApiKey = resolveEnv('VITE_FIREBASE_API_KEY');
+const customAuthDomain = resolveEnv('VITE_FIREBASE_AUTH_DOMAIN');
+
+/**
+ * True only when the store owner explicitly configures their own Firebase project
+ * via VITE_FIREBASE_API_KEY & VITE_FIREBASE_AUTH_DOMAIN (prevents auth/unauthorized-domain
+ * errors from the bundled sandbox applet config on custom Vercel domains).
+ */
+export function isCustomFirebaseGoogleEnabled(): boolean {
+  return customApiKey.length > 0 && customAuthDomain.length > 0;
+}
+
+const effectiveFirebaseConfig = isCustomFirebaseGoogleEnabled()
+  ? {
+      apiKey: customApiKey,
+      authDomain: customAuthDomain,
+      projectId: resolveEnv('VITE_FIREBASE_PROJECT_ID') || firebaseConfigJson.projectId,
+      appId: resolveEnv('VITE_FIREBASE_APP_ID') || firebaseConfigJson.appId,
+      storageBucket: resolveEnv('VITE_FIREBASE_STORAGE_BUCKET') || firebaseConfigJson.storageBucket,
+      messagingSenderId:
+        resolveEnv('VITE_FIREBASE_MESSAGING_SENDER_ID') || firebaseConfigJson.messagingSenderId,
+      firestoreDatabaseId: resolveEnv('VITE_FIREBASE_DATABASE_ID') || '(default)',
+    }
+  : firebaseConfigJson;
+
 // Single shared Firebase App instance
-const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+const app = initializeApp(effectiveFirebaseConfig);
+export const db = getFirestore(app, effectiveFirebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 
 export const WORKSPACE_SCOPES = [
@@ -108,8 +138,9 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
-// Mandatory startup Firestore connectivity check
+// Only run Firestore startup connectivity check when custom Firebase project is configured
 async function testConnection() {
+  if (!isCustomFirebaseGoogleEnabled()) return;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
@@ -119,6 +150,25 @@ async function testConnection() {
   }
 }
 void testConnection();
+
+function formatFirebaseAuthError(err: unknown): Error {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code ?? '')
+      : '';
+  if (code === 'auth/unauthorized-domain') {
+    return new Error(
+      'Domain ini belum terdaftar di Firebase Authorized Domains. Gunakan login Email/Nama pelanggan atau daftarkan domain ini di Firebase Console.'
+    );
+  }
+  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+    return new Error('Login Google dibatalkan.');
+  }
+  if (code === 'auth/popup-blocked') {
+    return new Error('Popup login diblokir oleh browser. Izinkan popup atau gunakan login Email/Nama.');
+  }
+  return err instanceof Error ? err : new Error('Gagal masuk dengan akun Google.');
+}
 
 export function initAuthListener(
   onUpdate: (state: { user: User | null; accessToken: string | null; ready: boolean }) => void
@@ -142,8 +192,15 @@ export async function googleSignInCustomer(): Promise<{ user: User }> {
   try {
     isSigningIn = true;
     const result = await signInWithPopup(auth, customerProvider);
-    await upsertUserProfile(result.user);
+    // Best-effort Firestore profile sync; never block storefront login (Neon Postgres is primary)
+    try {
+      await upsertUserProfile(result.user);
+    } catch {
+      // ignore Firestore permission/offline errors
+    }
     return { user: result.user };
+  } catch (err) {
+    throw formatFirebaseAuthError(err);
   } finally {
     isSigningIn = false;
   }
@@ -161,8 +218,14 @@ export async function googleSignInWithWorkspace(): Promise<{
     const result = await signInWithPopup(auth, workspaceProvider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
     cachedAccessToken = credential?.accessToken ?? null;
-    await upsertUserProfile(result.user);
+    try {
+      await upsertUserProfile(result.user);
+    } catch {
+      // ignore Firestore permission/offline errors
+    }
     return { user: result.user, accessToken: cachedAccessToken };
+  } catch (err) {
+    throw formatFirebaseAuthError(err);
   } finally {
     isSigningIn = false;
   }
