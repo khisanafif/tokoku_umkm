@@ -164,9 +164,9 @@ export function AnalyticsView({
       Boolean(storeSettings?.bankAccountInfo?.trim() || storeSettings?.qrisImageUrl?.trim());
     const hasProducts = variants.filter((v) => v.isActive !== false).length > 0;
     const hasOrders = orders.length > 0;
-    const isDemoCatalog =
-      storeSettings?.storeName === 'Tokoku UMKM' &&
-      variants.some((v) => v.sku === 'GRN-PRO-64M');
+    const isDemoCatalog = variants.some(
+      (v) => v.sku === 'GRN-PRO-64M' || v.id === 'var-esp-grinder'
+    );
     return {
       hasCustomProfile,
       hasProducts,

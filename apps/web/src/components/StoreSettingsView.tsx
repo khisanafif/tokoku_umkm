@@ -42,8 +42,8 @@ const PAYMENT_OPTIONS: Array<{
   desc: string;
 }> = [
   { key: 'CASH', label: 'Tunai (Cash)', desc: 'Pembayaran kasir fisik & pelunasan di tempat' },
-  { key: 'QRIS', label: 'QRIS Dinamis', desc: 'Scan QRIS untuk Storefront & POS' },
-  { key: 'VIRTUAL_ACCOUNT', label: 'Virtual Account Bank', desc: 'Transfer otomatis VA BCA/Mandiri/BRI' },
+  { key: 'QRIS', label: 'QRIS', desc: 'Scan QRIS toko untuk Storefront & POS' },
+  { key: 'VIRTUAL_ACCOUNT', label: 'Virtual Account Bank', desc: 'Pembayaran via nomor VA / rekening bank' },
   { key: 'BANK_TRANSFER', label: 'Transfer Bank Manual', desc: 'Konfirmasi pelunasan manual oleh Admin' },
   { key: 'E_WALLET', label: 'E-Wallet', desc: 'GoPay, OVO, DANA, ShopeePay' },
   { key: 'CARD_DEBIT_CREDIT', label: 'Kartu Debit & Kredit', desc: 'Mesin EDC kasir fisik' },
@@ -431,7 +431,7 @@ export function StoreSettingsView({
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
               >
                 <option value="MANUAL_PENDING">Verifikasi Manual (Direkomendasikan UMKM)</option>
-                <option value="AUTO_PAID">Otomatis Lunas (Mode Demo / Gateway)</option>
+                <option value="AUTO_PAID">Langsung Tercatat Lunas (Gateway / Tanpa Verifikasi)</option>
               </select>
             </div>
           </div>
@@ -602,7 +602,7 @@ export function StoreSettingsView({
           </div>
 
           <div className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-md p-3 font-mono tabular-nums">
-            Simulasi 5 km: {Number(freeShippingRadiusKm) >= 5 ? 'Rp 0 (Gratis radius)' : formatIDR(Math.max(Number(minShippingFee) || 0, Math.round(5 * (Number(shippingRatePerKm) || 0))).toFixed(2))}
+            Contoh tarif 5 km: {Number(freeShippingRadiusKm) >= 5 ? 'Rp 0 (Gratis radius)' : formatIDR(Math.max(Number(minShippingFee) || 0, Math.round(5 * (Number(shippingRatePerKm) || 0))).toFixed(2))}
           </div>
         </section>
       </div>

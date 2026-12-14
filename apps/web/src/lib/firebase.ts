@@ -250,7 +250,7 @@ export async function upsertUserProfile(user: User, activeBranchId?: string): Pr
   try {
     const payload: Record<string, unknown> = {
       uid: user.uid,
-      displayName: (user.displayName || 'Pengguna NiagaOmni').slice(0, 120),
+      displayName: (user.displayName || 'Pengguna Tokoku').slice(0, 120),
       email: (user.email || 'user@example.com').slice(0, 160),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -263,7 +263,7 @@ export async function upsertUserProfile(user: User, activeBranchId?: string): Pr
     // If document already exists, fall back to safe field-restricted update
     try {
       const updatePayload: Record<string, unknown> = {
-        displayName: (user.displayName || 'Pengguna NiagaOmni').slice(0, 120),
+        displayName: (user.displayName || 'Pengguna Tokoku').slice(0, 120),
         updatedAt: serverTimestamp(),
       };
       if (activeBranchId) {

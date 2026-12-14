@@ -103,8 +103,7 @@ interface StorefrontViewProps {
   onCartCountChange?: (count: number) => void;
   customerUser: { displayName: string | null; email: string | null; whatsapp?: string | null } | null;
   onCustomerGmailSignIn: () => void;
-  onCompleteOrder: (order: OrderItemRecord) => void;
-  onSubmitCheckout?: (payload: StorefrontCheckoutPayload) => Promise<OrderItemRecord>;
+  onSubmitCheckout: (payload: StorefrontCheckoutPayload) => Promise<OrderItemRecord>;
 }
 
 const BUYER_LOCATIONS = [
@@ -208,7 +207,6 @@ export function StorefrontView({
   onCartCountChange,
   customerUser,
   onCustomerGmailSignIn,
-  onCompleteOrder,
   onSubmitCheckout,
 }: StorefrontViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
@@ -626,20 +624,32 @@ export function StorefrontView({
     };
   }, [storeSettings.poPaymentPolicy, storeSettings.poDpPercent]);
 
-  const hasResolvedCourierDistance = Boolean(geoEstimate || gpsCoords || showManualDistance);
+  const hasResolvedCourierDistance =
+    deliveryMethod === 'STORE_COURIER' &&
+    Boolean(geoEstimate || gpsCoords || showManualDistance);
+
   const courierDistanceKm =
     !showManualDistance && geoEstimate
       ? geoEstimate.distanceKm
       : !showManualDistance && gpsCoords
-        ? (routedCandidate?.distanceKm ?? Math.max(0, Number(manualDistanceKm) || 0))
-        : Math.max(0, Number(manualDistanceKm) || 0);
+        ? (routedCandidate?.distanceKm ?? 0)
+        : showManualDistance
+          ? Math.max(0, Number(manualDistanceKm) || 0)
+          : 0;
 
   const activeDistanceKm =
     deliveryMethod === 'STORE_COURIER' ? courierDistanceKm : 0;
 
   const umkmShipping = useMemo(() => {
-    return calculateUmkmShippingFee(deliveryMethod, activeDistanceKm, storeSettings);
-  }, [deliveryMethod, activeDistanceKm, storeSettings]);
+    const base = calculateUmkmShippingFee(deliveryMethod, activeDistanceKm, storeSettings);
+    if (deliveryMethod === 'STORE_COURIER' && !hasResolvedCourierDistance) {
+      return {
+        ...base,
+        shippingNote: 'Antar Kurir Toko — ongkir final dikonfirmasi sesuai alamat',
+      };
+    }
+    return base;
+  }, [deliveryMethod, activeDistanceKm, storeSettings, hasResolvedCourierDistance]);
 
   const hasReadyInCart = cartDetails.some((c) => !c.variant.isPreorder);
   const isPurePreorderCart = hasPreorderInCart && !hasReadyInCart;
@@ -846,22 +856,7 @@ export function StorefrontView({
           tierType: priceTier,
         })),
       };
-      let createdOrder: OrderItemRecord;
-      if (onSubmitCheckout) {
-        createdOrder = await onSubmitCheckout(payload);
-      } else {
-        const res = await fetch(apiUrl('/api/orders/checkout'), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        });
-        const data = await res.json();
-        if (!res.ok) {
-          throw new Error(data.error || 'Gagal memproses checkout.');
-        }
-        createdOrder = data.order as OrderItemRecord;
-        onCompleteOrder(createdOrder);
-      }
+      const createdOrder = await onSubmitCheckout(payload);
 
       setSessionOrderIds((prev) => [createdOrder.id, ...prev]);
       setCart([]);

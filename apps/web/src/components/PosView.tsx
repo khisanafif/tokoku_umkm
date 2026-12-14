@@ -80,8 +80,7 @@ interface PosViewProps {
   hasBottomNav?: boolean;
   onOpenShift: (branchId: string, cashierName: string, openingCash: string) => Promise<void> | void;
   onCloseShift: (shiftId: string, actualClosingCash: string) => Promise<void> | void;
-  onCompletePosOrder: (order: OrderItemRecord, shiftId: string) => void;
-  onSubmitPosTransaction?: (payload: {
+  onSubmitPosTransaction: (payload: {
     branchId: string;
     posShiftId: string;
     offlineClientTxId?: string;
@@ -96,7 +95,7 @@ interface PosViewProps {
     payments: Array<{ method: PaymentMethod; amount: string; idempotencyKey?: string }>;
     createdAt?: string;
   }) => Promise<OrderItemRecord>;
-  onSyncOfflineBatch?: (
+  onSyncOfflineBatch: (
     records: OfflinePosQueueRecord[],
     shiftId: string
   ) => Promise<{ syncedIds: string[]; failedCount: number }>;
@@ -130,7 +129,6 @@ export function PosView({
   hasBottomNav = false,
   onOpenShift,
   onCloseShift,
-  onCompletePosOrder,
   onSubmitPosTransaction,
   onSyncOfflineBatch,
   onUpdateVariantBarcode,
@@ -662,56 +660,46 @@ export function PosView({
         return;
       }
 
-      if (onSubmitPosTransaction) {
-        try {
-          const persistedOrder = await onSubmitPosTransaction({
-            branchId: branch.id,
-            posShiftId: activeShift.id,
-            offlineClientTxId: txCode,
-            customerName: posCustomerName.trim() || undefined,
-            customerWhatsapp: posCustomerWa.trim() || undefined,
-            deliveryMethod: deliveryMode,
-            manualShippingCost: deliveryMode === 'STORE_COURIER' ? shippingCost : undefined,
-            shippingNote: deliveryMode === 'STORE_COURIER' ? resolvedShippingNote : undefined,
-            discountTotal: decCompare(discountTotal, '0.00') > 0 ? discountTotal : undefined,
-            items: cartLines.map((l) => ({
-              variantId: l.variantId,
-              qty: l.qty,
-              tierType: posPriceTier,
-            })),
-            payments: payments.map((p) => ({
-              method: p.method,
-              amount: p.amount,
-              idempotencyKey: p.idempotencyKey,
-            })),
-          });
-          setLastReceipt(persistedOrder);
-          setLastCashChange(changeSnapshot);
-          resetPosCheckoutForm();
-          setStatusMessage(
-            `Transaksi POS ${persistedOrder.orderCode} tersimpan (${formatIDR(persistedOrder.grandTotal)})${decCompare(changeSnapshot, '0.00') > 0 ? ` · Kembalian: ${formatIDR(changeSnapshot)}` : ''}.`
-          );
+      try {
+        const persistedOrder = await onSubmitPosTransaction({
+          branchId: branch.id,
+          posShiftId: activeShift.id,
+          offlineClientTxId: txCode,
+          customerName: posCustomerName.trim() || undefined,
+          customerWhatsapp: posCustomerWa.trim() || undefined,
+          deliveryMethod: deliveryMode,
+          manualShippingCost: deliveryMode === 'STORE_COURIER' ? shippingCost : undefined,
+          shippingNote: deliveryMode === 'STORE_COURIER' ? resolvedShippingNote : undefined,
+          discountTotal: decCompare(discountTotal, '0.00') > 0 ? discountTotal : undefined,
+          items: cartLines.map((l) => ({
+            variantId: l.variantId,
+            qty: l.qty,
+            tierType: posPriceTier,
+          })),
+          payments: payments.map((p) => ({
+            method: p.method,
+            amount: p.amount,
+            idempotencyKey: p.idempotencyKey,
+          })),
+        });
+        setLastReceipt(persistedOrder);
+        setLastCashChange(changeSnapshot);
+        resetPosCheckoutForm();
+        setStatusMessage(
+          `Transaksi POS ${persistedOrder.orderCode} tersimpan (${formatIDR(persistedOrder.grandTotal)})${decCompare(changeSnapshot, '0.00') > 0 ? ` · Kembalian: ${formatIDR(changeSnapshot)}` : ''}.`
+        );
+        return;
+      } catch (submitErr) {
+        const isNetworkError =
+          submitErr instanceof TypeError ||
+          (typeof navigator !== 'undefined' && !navigator.onLine);
+        if (isNetworkError) {
+          setIsOfflineMode(true);
+          await queueToOfflineDb('Koneksi terputus saat pembayaran:');
           return;
-        } catch (submitErr) {
-          const isNetworkError =
-            submitErr instanceof TypeError ||
-            (typeof navigator !== 'undefined' && !navigator.onLine);
-          if (isNetworkError) {
-            setIsOfflineMode(true);
-            await queueToOfflineDb('Koneksi terputus saat pembayaran:');
-            return;
-          }
-          throw submitErr;
         }
+        throw submitErr;
       }
-
-      onCompletePosOrder(orderRecord, activeShift.id);
-      setLastReceipt(orderRecord);
-      setLastCashChange(changeSnapshot);
-      resetPosCheckoutForm();
-      setStatusMessage(
-        `Transaksi POS ${txCode} lunas (${formatIDR(grandTotal)}). Stok cabang dipotong & jurnal Double-Entry otomatis diposting.`
-      );
     } catch (err) {
       setPosError(
         err instanceof Error ? err.message : 'Gagal menyimpan transaksi POS.'
@@ -740,49 +728,32 @@ export function PosView({
       return;
     }
 
-    if (onSyncOfflineBatch) {
-      try {
-        const res = await onSyncOfflineBatch(pending, activeShift.id);
-        const syncedSet = new Set(res.syncedIds);
-        for (const rec of pending) {
-          if (rec.localId !== undefined && syncedSet.has(rec.offlineClientTxId)) {
-            await posDb.offlineQueue.update(rec.localId, {
-              synced: 1,
-              syncedAt: new Date().toISOString(),
-            });
-          }
+    try {
+      const res = await onSyncOfflineBatch(pending, activeShift.id);
+      const syncedSet = new Set(res.syncedIds);
+      for (const rec of pending) {
+        if (rec.localId !== undefined && syncedSet.has(rec.offlineClientTxId)) {
+          await posDb.offlineQueue.update(rec.localId, {
+            synced: 1,
+            syncedAt: new Date().toISOString(),
+          });
         }
-        await loadOfflineQueue();
-        if (res.failedCount > 0) {
-          setPosError(
-            `${res.syncedIds.length} transaksi tersinkron, ${res.failedCount} gagal (periksa stok cabang).`
-          );
-        } else {
-          setStatusMessage(
-            `${res.syncedIds.length} transaksi offline berhasil disinkronkan secara idempoten ke server.`
-          );
-        }
-      } catch (err) {
+      }
+      await loadOfflineQueue();
+      if (res.failedCount > 0) {
         setPosError(
-          err instanceof Error ? err.message : 'Gagal menyinkronkan antrean offline.'
+          `${res.syncedIds.length} transaksi tersinkron, ${res.failedCount} gagal (periksa stok cabang).`
+        );
+      } else {
+        setStatusMessage(
+          `${res.syncedIds.length} transaksi offline berhasil disinkronkan secara idempoten ke server.`
         );
       }
-      return;
+    } catch (err) {
+      setPosError(
+        err instanceof Error ? err.message : 'Gagal menyinkronkan antrean offline.'
+      );
     }
-
-    for (const rec of pending) {
-      onCompletePosOrder({ ...rec.payload, offlineQueued: false }, activeShift.id);
-      if (rec.localId !== undefined) {
-        await posDb.offlineQueue.update(rec.localId, {
-          synced: 1,
-          syncedAt: new Date().toISOString(),
-        });
-      }
-    }
-    await loadOfflineQueue();
-    setStatusMessage(
-      `${pending.length} transaksi offline dari IndexedDB berhasil disinkronkan ke buku besar dan stok cabang.`
-    );
   };
 
   return (

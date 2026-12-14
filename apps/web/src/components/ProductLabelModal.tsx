@@ -545,7 +545,7 @@ export function ProductLabelModal({
                     htmlFor="label-copies-input"
                     className="block text-xs font-semibold text-slate-700 mb-1"
                   >
-                    Jumlah Stiker (Kopi)
+                    Jumlah Stiker (Lembar)
                   </label>
                   <input
                     id="label-copies-input"

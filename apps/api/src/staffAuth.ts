@@ -243,7 +243,7 @@ export class StaffAuthStore {
     const adminRec: StaffAccountRecord = {
       id: `stf-admin-${Date.now()}`,
       username: adminUser,
-      fullName: (input.adminFullName?.trim() || 'Admin NiagaOmni').slice(0, 80),
+      fullName: (input.adminFullName?.trim() || 'Admin Tokoku').slice(0, 80),
       role: 'ADMIN',
       branchId: 'ALL',
       whatsappNumber: normalizeWhatsapp(input.adminWhatsapp) || '628119001000',

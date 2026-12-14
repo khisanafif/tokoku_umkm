@@ -650,7 +650,27 @@ export function IntegrationsSchemaView({
             </div>
           )}
 
-          {/* 1. Google Sheets Two-Way Sync */}
+          {/* 1. Google Sheets Two-Way Sync (only shown when Firebase Google OAuth is configured) */}
+          {!googleWorkspaceConfigured && !accessToken ? (
+            <div className="bg-slate-50 border border-slate-200 rounded-lg p-5 text-xs text-slate-600 space-y-2">
+              <div className="font-semibold text-slate-900">
+                Integrasi Google Sheets / Drive / Forms belum diaktifkan di server ini
+              </div>
+              <p>
+                Fitur operasional utama sudah berjalan penuh tanpa Google Workspace: gunakan{' '}
+                <strong>Impor/Ekspor CSV</strong> di menu <em>Produk &amp; Stok</em> dan{' '}
+                <strong>Unduh/Pulihkan Backup JSON</strong> di menu <em>Pengaturan Toko</em>.
+              </p>
+              <p className="text-[11px] text-slate-500">
+                Untuk mengaktifkan sinkronisasi Google Workspace, tambahkan kredensial{' '}
+                <code className="font-mono bg-white px-1 py-0.5 rounded border border-slate-200">
+                  VITE_FIREBASE_*
+                </code>{' '}
+                di Environment Variables frontend Vercel.
+              </p>
+            </div>
+          ) : (
+            <>
           <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2">
@@ -905,6 +925,8 @@ export function IntegrationsSchemaView({
               )}
             </div>
           </div>
+            </>
+          )}
         </div>
       )}
     </div>

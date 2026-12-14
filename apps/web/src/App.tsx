@@ -19,28 +19,17 @@ import {
   X,
 } from 'lucide-react';
 import {
-  JournalStatus,
   OrderStatus,
-  OrderType,
   PaymentMethod,
   PriceTierType,
-  UserRole,
 } from '@tokoku/shared/enums';
-import { decAdd, decSub, decSum } from '@tokoku/shared/decimal';
 import { SEED_TEMPLATES } from '@tokoku/shared/seed';
-import {
-  calculateFifoCogs,
-  calculateWeightedAverageCost,
-  createReversalJournal,
-  DEFAULT_STORE_SETTINGS,
-  generateDoubleEntryJournalForOrder,
-} from '@tokoku/shared/engine';
+import { DEFAULT_STORE_SETTINGS } from '@tokoku/shared/engine';
 import {
   googleSignInCustomer,
   googleSignInWithWorkspace,
   initAuthListener,
   isCustomFirebaseGoogleEnabled,
-  persistAuditLogToFirestore,
   persistBranchToFirestore,
   persistJournalToFirestore,
   persistOrderToFirestore,
@@ -509,37 +498,6 @@ export default function App() {
     }
   };
 
-  const appendAudit = (
-    branchId: string,
-    action: string,
-    entityType: string,
-    entityId: string,
-    summary: string
-  ) => {
-    const actorName = staffSession?.fullName || user?.displayName || 'Sistem NiagaOmni';
-    const actorRole =
-      staffSession?.role === 'KASIR'
-        ? UserRole.KASIR
-        : staffSession?.role === 'ADMIN'
-          ? UserRole.ADMIN
-          : staffSession?.role === 'RESTOCKER'
-            ? UserRole.RESTOCKER
-            : UserRole.PEMBELI;
-    const entry: AuditLogItem = {
-      id: `aud-${Date.now()}-${Math.floor(Math.random() * 999)}`,
-      branchId,
-      actorName,
-      actorRole,
-      action,
-      entityType,
-      entityId,
-      summary,
-      createdAt: new Date().toISOString(),
-    };
-    setAuditLogs((prev) => [entry, ...prev]);
-    void persistAuditLogToFirestore(entry).catch(() => {});
-  };
-
   const staffHeaders = useCallback((): Record<string, string> => {
     const h: Record<string, string> = { 'Content-Type': 'application/json' };
     if (staffSession?.token) {
@@ -547,6 +505,12 @@ export default function App() {
     }
     return h;
   }, [staffSession?.token]);
+
+  const assertStaffToken = (): void => {
+    if (!staffSession?.token) {
+      throw new Error('Sesi staf telah berakhir. Silakan login kembali.');
+    }
+  };
 
   const handleStorefrontCheckout = async (
     payload: StorefrontCheckoutPayload
@@ -648,185 +612,43 @@ export default function App() {
     return { syncedIds, failedCount };
   };
 
-  const handleCompleteOrder = (order: OrderItemRecord, posShiftId?: string) => {
-    setOrders((prev) => [order, ...prev]);
-    void persistOrderToFirestore(order).catch(() => {});
-
-    const readyItems = order.items.filter((i) => !i.isPreorder);
-    const preorderItems = order.items.filter((i) => Boolean(i.isPreorder));
-
-    if (order.orderType === OrderType.READY_STOCK && readyItems.length > 0) {
-      setStocks((prev) =>
-        prev.map((s) => {
-          if (s.branchId !== order.branchId) return s;
-          const line = readyItems.find((i) => i.variantId === s.variantId);
-          if (!line) return s;
-          const fifo = calculateFifoCogs(s.fifoBatches, line.qty, s.weightedAvgCost);
-          return {
-            ...s,
-            physicalQty: Math.max(0, s.physicalQty - line.qty),
-            soldQtyCumulative: s.soldQtyCumulative + line.qty,
-            fifoBatches: fifo.updatedBatches,
-            version: s.version + 1,
-            lastSyncedAt: new Date().toISOString(),
-          };
-        })
-      );
-      for (const item of readyItems) {
-        const mv: StockMovementItem = {
-          id: `sm-${Date.now()}-${item.sku}`,
-          branchId: order.branchId,
-          sku: item.sku,
-          productName: item.productName,
-          movementType: order.channel === 'POS' ? 'SALE_OUT_POS' : 'SALE_OUT_ONLINE',
-          qtyDelta: -item.qty,
-          qtyAfter: Math.max(
-            0,
-            (stocks.find((s) => s.branchId === order.branchId && s.variantId === item.variantId)
-              ?.physicalQty ?? item.qty) - item.qty
-          ),
-          unitCost: item.unitCogs,
-          notes: `Transaksi ${order.orderCode}`,
-          createdAt: new Date().toISOString(),
-        };
-        setMovements((prev) => [mv, ...prev]);
-        void persistStockMovementToFirestore(mv).catch(() => {});
-      }
-    }
-
-    if (preorderItems.length > 0 || order.orderType === OrderType.PRE_ORDER) {
-      const poLines = preorderItems.length > 0 ? preorderItems : order.items;
-      setVariants((prev) =>
-        prev.map((v) => {
-          const line = poLines.find((i) => i.variantId === v.id);
-          if (!line) return v;
-          return {
-            ...v,
-            preorderReservedQty: (v.preorderReservedQty ?? 0) + line.qty,
-          };
-        })
-      );
-    }
-
-    const journal = generateDoubleEntryJournalForOrder(
-      order,
-      journals.length + 1,
-      storeSettings.taxName,
-      storeSettings.taxRatePercent
-    );
-    setJournals((prev) => [journal, ...prev]);
-    void persistJournalToFirestore(journal).catch(() => {});
-
-    if (posShiftId) {
-      const cashPaid = decSum(
-        order.payments.filter((p) => p.method === PaymentMethod.CASH).map((p) => p.amount)
-      );
-      const nonCashPaid = decSum(
-        order.payments.filter((p) => p.method !== PaymentMethod.CASH).map((p) => p.amount)
-      );
-      setShifts((prev) =>
-        prev.map((sh) => {
-          if (sh.id !== posShiftId) return sh;
-          const nextCashSales = decAdd(sh.totalCashSales, cashPaid);
-          const nextNonCashSales = decAdd(sh.totalNonCashSales, nonCashPaid);
-          return {
-            ...sh,
-            totalCashSales: nextCashSales,
-            totalNonCashSales: nextNonCashSales,
-            expectedCash: decAdd(sh.openingCash, nextCashSales),
-            transactionCount: sh.transactionCount + 1,
-          };
-        })
-      );
-    }
-  };
-
   const handleOpenShift = async (
     branchId: string,
     cashierName: string,
     openingCash: string
   ): Promise<void> => {
-    if (staffSession?.token) {
-      const res = await fetch(apiUrl('/api/pos/shifts/open'), {
-        method: 'POST',
-        headers: staffHeaders(),
-        body: JSON.stringify({ branchId, cashierName, openingCash }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        const message = data.error || 'Gagal membuka shift kasir di server.';
-        setAuthError(message);
-        throw new Error(message);
-      }
-      await refreshBootstrap();
-      return;
+    assertStaffToken();
+    const res = await fetch(apiUrl('/api/pos/shifts/open'), {
+      method: 'POST',
+      headers: staffHeaders(),
+      body: JSON.stringify({ branchId, cashierName, openingCash }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const message = data.error || 'Gagal membuka shift kasir di server.';
+      setAuthError(message);
+      throw new Error(message);
     }
-    const branch = branches.find((b) => b.id === branchId);
-    const shift: PosShiftItem = {
-      id: `shf-${Date.now()}`,
-      shiftCode: `SHF-${(branch?.code ?? 'BR').slice(0, 3)}-${String(Math.floor(100 + Math.random() * 899))}`,
-      branchId,
-      cashierName,
-      status: 'OPEN',
-      openingCash,
-      totalCashSales: '0.00',
-      totalNonCashSales: '0.00',
-      expectedCash: openingCash,
-      transactionCount: 0,
-      openedAt: new Date().toISOString(),
-    };
-    setShifts((prev) => [shift, ...prev]);
-    appendAudit(
-      branchId,
-      'POS_SHIFT_OPEN',
-      'PosShift',
-      shift.shiftCode,
-      `Kasir ${cashierName} membuka shift dengan modal awal Rp ${openingCash}.`
-    );
+    await refreshBootstrap();
   };
 
   const handleCloseShift = async (
     shiftId: string,
     actualClosingCash: string
   ): Promise<void> => {
-    if (staffSession?.token) {
-      const res = await fetch(apiUrl(`/api/pos/shifts/${encodeURIComponent(shiftId)}/close`), {
-        method: 'POST',
-        headers: staffHeaders(),
-        body: JSON.stringify({ actualClosingCash }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        const message = data.error || 'Gagal menutup shift kasir di server.';
-        setAuthError(message);
-        throw new Error(message);
-      }
-      await refreshBootstrap();
-      return;
+    assertStaffToken();
+    const res = await fetch(apiUrl(`/api/pos/shifts/${encodeURIComponent(shiftId)}/close`), {
+      method: 'POST',
+      headers: staffHeaders(),
+      body: JSON.stringify({ actualClosingCash }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const message = data.error || 'Gagal menutup shift kasir di server.';
+      setAuthError(message);
+      throw new Error(message);
     }
-    const target = shifts.find((s) => s.id === shiftId);
-    if (!target) return;
-    const variance = decSub(actualClosingCash, target.expectedCash);
-    setShifts((prev) =>
-      prev.map((s) =>
-        s.id === shiftId
-          ? {
-              ...s,
-              status: 'CLOSED',
-              actualClosingCash,
-              cashVariance: variance,
-              closedAt: new Date().toISOString(),
-            }
-          : s
-      )
-    );
-    appendAudit(
-      target.branchId,
-      'POS_SHIFT_CLOSE',
-      'PosShift',
-      target.shiftCode,
-      `Shift ditutup. Kas sistem ${target.expectedCash}, kas fisik ${actualClosingCash}, selisih ${variance}.`
-    );
+    await refreshBootstrap();
   };
 
   const handleSaveStoreSettings = async (
@@ -988,29 +810,18 @@ export default function App() {
   const handleAddBranch = async (
     newBranchInput: Omit<BranchItem, 'id' | 'isActive'>
   ): Promise<void> => {
-    if (staffSession?.token) {
-      const res = await fetch(apiUrl('/api/branches'), {
-        method: 'POST',
-        headers: staffHeaders(),
-        body: JSON.stringify(newBranchInput),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Gagal menambah cabang baru.');
-      }
-      if (data.branch) void persistBranchToFirestore(data.branch).catch(() => {});
-      await refreshBootstrap();
-      return;
+    assertStaffToken();
+    const res = await fetch(apiUrl('/api/branches'), {
+      method: 'POST',
+      headers: staffHeaders(),
+      body: JSON.stringify(newBranchInput),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Gagal menambah cabang baru.');
     }
-
-    const newId = `br-${newBranchInput.code.toLowerCase().replace(/[^a-z0-9]/g, '')}-${Date.now().toString().slice(-3)}`;
-    const branch: BranchItem = {
-      ...newBranchInput,
-      id: newId,
-      isActive: true,
-    };
-    setBranches((prev) => [...prev, branch]);
-    void persistBranchToFirestore(branch).catch(() => {});
+    if (data.branch) void persistBranchToFirestore(data.branch).catch(() => {});
+    await refreshBootstrap();
   };
 
   const handleUpdateBranch = async (
@@ -1037,74 +848,19 @@ export default function App() {
     unitCost: string,
     notes: string
   ): Promise<void> => {
-    if (staffSession?.token) {
-      const res = await fetch(apiUrl('/api/inventory/adjust'), {
-        method: 'POST',
-        headers: staffHeaders(),
-        body: JSON.stringify({ branchId, variantId, qtyDelta, unitCost, notes }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Gagal menyimpan penyesuaian stok.');
-      }
-      if (data.movement) void persistStockMovementToFirestore(data.movement).catch(() => {});
-      if (data.journal) void persistJournalToFirestore(data.journal).catch(() => {});
-      await refreshBootstrap();
-      return;
+    assertStaffToken();
+    const res = await fetch(apiUrl('/api/inventory/adjust'), {
+      method: 'POST',
+      headers: staffHeaders(),
+      body: JSON.stringify({ branchId, variantId, qtyDelta, unitCost, notes }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Gagal menyimpan penyesuaian stok.');
     }
-
-    const variant = variants.find((v) => v.id === variantId);
-    const currentStock = stocks.find((s) => s.branchId === branchId && s.variantId === variantId);
-    const nextQtyAfter = Math.max(0, (currentStock?.physicalQty ?? 0) + qtyDelta);
-    const nowIso = new Date().toISOString();
-    setStocks((prev) =>
-      prev.map((s) => {
-        if (s.branchId !== branchId || s.variantId !== variantId) return s;
-        const nextAvg =
-          qtyDelta > 0
-            ? calculateWeightedAverageCost(s.physicalQty, s.weightedAvgCost, qtyDelta, unitCost)
-            : s.weightedAvgCost;
-        const nextFifoBatches =
-          qtyDelta > 0
-            ? [
-                ...s.fifoBatches,
-                {
-                  id: `fb-${Date.now()}-${Math.floor(Math.random() * 999)}`,
-                  batchRef: `ADJ-${Date.now().toString().slice(-6)}`,
-                  remainingQty: qtyDelta,
-                  unitCost,
-                  receivedAt: nowIso.slice(0, 10),
-                },
-              ]
-            : qtyDelta < 0
-              ? calculateFifoCogs(s.fifoBatches, Math.abs(qtyDelta), s.weightedAvgCost)
-                  .updatedBatches
-              : s.fifoBatches;
-        return {
-          ...s,
-          physicalQty: nextQtyAfter,
-          weightedAvgCost: nextAvg,
-          fifoBatches: nextFifoBatches,
-          version: s.version + 1,
-          lastSyncedAt: nowIso,
-        };
-      })
-    );
-
-    const mv: StockMovementItem = {
-      id: `sm-${Date.now()}`,
-      branchId,
-      sku: variant?.sku ?? variantId,
-      productName: variant?.productName ?? 'Produk',
-      movementType: qtyDelta > 0 ? 'ADJUSTMENT_IN' : 'ADJUSTMENT_OUT',
-      qtyDelta,
-      qtyAfter: nextQtyAfter,
-      unitCost,
-      notes,
-      createdAt: new Date().toISOString(),
-    };
-    setMovements((prev) => [mv, ...prev]);
-    void persistStockMovementToFirestore(mv).catch(() => {});
+    if (data.movement) void persistStockMovementToFirestore(data.movement).catch(() => {});
+    if (data.journal) void persistJournalToFirestore(data.journal).catch(() => {});
+    await refreshBootstrap();
   };
 
   const handleTransferStock = async (
@@ -1113,53 +869,18 @@ export default function App() {
     variantId: string,
     qty: number
   ): Promise<void> => {
-    if (staffSession?.token) {
-      const res = await fetch(apiUrl('/api/inventory/transfer'), {
-        method: 'POST',
-        headers: staffHeaders(),
-        body: JSON.stringify({ fromBranchId, toBranchId, variantId, qty }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Gagal memindahkan stok antar cabang.');
-      }
-      if (data.movementOut) void persistStockMovementToFirestore(data.movementOut).catch(() => {});
-      await refreshBootstrap();
-      return;
+    assertStaffToken();
+    const res = await fetch(apiUrl('/api/inventory/transfer'), {
+      method: 'POST',
+      headers: staffHeaders(),
+      body: JSON.stringify({ fromBranchId, toBranchId, variantId, qty }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Gagal memindahkan stok antar cabang.');
     }
-
-    const variant = variants.find((v) => v.id === variantId);
-    const sourceStock = stocks.find(
-      (s) => s.branchId === fromBranchId && s.variantId === variantId
-    );
-    const unitCost = sourceStock?.weightedAvgCost ?? variant?.defaultCostPrice ?? '100000.00';
-
-    setStocks((prev) =>
-      prev.map((s) => {
-        if (s.variantId !== variantId) return s;
-        if (s.branchId === fromBranchId) {
-          return {
-            ...s,
-            physicalQty: Math.max(0, s.physicalQty - qty),
-            version: s.version + 1,
-          };
-        }
-        if (s.branchId === toBranchId) {
-          return {
-            ...s,
-            physicalQty: s.physicalQty + qty,
-            weightedAvgCost: calculateWeightedAverageCost(
-              s.physicalQty,
-              s.weightedAvgCost,
-              qty,
-              unitCost
-            ),
-            version: s.version + 1,
-          };
-        }
-        return s;
-      })
-    );
+    if (data.movementOut) void persistStockMovementToFirestore(data.movementOut).catch(() => {});
+    await refreshBootstrap();
   };
 
   const handleAdvanceOrderStatus = async (
@@ -1167,35 +888,21 @@ export default function App() {
     nextStatus: OrderStatus,
     options?: { courierName?: string; awbNumber?: string }
   ): Promise<void> => {
-    if (staffSession?.token) {
-      const res = await fetch(apiUrl(`/api/orders/${encodeURIComponent(orderId)}/status`), {
-        method: 'PATCH',
-        headers: staffHeaders(),
-        body: JSON.stringify({
-          status: nextStatus,
-          courierName: options?.courierName,
-          awbNumber: options?.awbNumber,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Gagal memperbarui status pesanan.');
-      }
-      await refreshBootstrap();
-      return;
+    assertStaffToken();
+    const res = await fetch(apiUrl(`/api/orders/${encodeURIComponent(orderId)}/status`), {
+      method: 'PATCH',
+      headers: staffHeaders(),
+      body: JSON.stringify({
+        status: nextStatus,
+        courierName: options?.courierName,
+        awbNumber: options?.awbNumber,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Gagal memperbarui status pesanan.');
     }
-    setOrders((prev) =>
-      prev.map((o) =>
-        o.id === orderId
-          ? {
-              ...o,
-              status: nextStatus,
-              courierName: options?.courierName || o.courierName,
-              awbNumber: options?.awbNumber || o.awbNumber,
-            }
-          : o
-      )
-    );
+    await refreshBootstrap();
   };
 
   const handleUpdateOrderShipping = async (
@@ -1274,25 +981,24 @@ export default function App() {
   };
 
   const handleUpdateTemplate = async (updated: MessageTemplateItem): Promise<void> => {
-    setTemplates((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
-    if (staffSession?.token) {
-      const res = await fetch(apiUrl(`/api/templates/${encodeURIComponent(updated.id)}`), {
-        method: 'PUT',
-        headers: staffHeaders(),
-        body: JSON.stringify({
-          name: updated.name,
-          bodyTemplate: updated.bodyTemplate,
-          isActive: updated.isActive,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        const message = data.error || 'Gagal menyimpan perubahan template pesan.';
-        setAuthError(message);
-        throw new Error(message);
-      }
+    assertStaffToken();
+    const res = await fetch(apiUrl(`/api/templates/${encodeURIComponent(updated.id)}`), {
+      method: 'PUT',
+      headers: staffHeaders(),
+      body: JSON.stringify({
+        name: updated.name,
+        bodyTemplate: updated.bodyTemplate,
+        isActive: updated.isActive,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const message = data.error || 'Gagal menyimpan perubahan template pesan.';
+      setAuthError(message);
+      throw new Error(message);
     }
     void persistTemplateToFirestore(updated).catch(() => {});
+    await refreshBootstrap();
   };
 
   const handleCreateInquiry = async (payload: {
@@ -1352,27 +1058,17 @@ export default function App() {
   };
 
   const handleReverseJournal = async (journalId: string): Promise<void> => {
-    if (staffSession?.token) {
-      const res = await fetch(apiUrl(`/api/accounting/journals/${encodeURIComponent(journalId)}/reverse`), {
-        method: 'POST',
-        headers: staffHeaders(),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Gagal membuat jurnal balik.');
-      }
-      if (data.reversal) void persistJournalToFirestore(data.reversal).catch(() => {});
-      await refreshBootstrap();
-      return;
+    assertStaffToken();
+    const res = await fetch(apiUrl(`/api/accounting/journals/${encodeURIComponent(journalId)}/reverse`), {
+      method: 'POST',
+      headers: staffHeaders(),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Gagal membuat jurnal balik.');
     }
-    const target = journals.find((j) => j.id === journalId);
-    if (!target || target.status === JournalStatus.REVERSED) return;
-    const rev = createReversalJournal(target, journals.length + 1);
-    setJournals((prev) => [
-      rev,
-      ...prev.map((j) => (j.id === journalId ? { ...j, status: JournalStatus.REVERSED } : j)),
-    ]);
-    void persistJournalToFirestore(rev).catch(() => {});
+    if (data.reversal) void persistJournalToFirestore(data.reversal).catch(() => {});
+    await refreshBootstrap();
   };
 
   const activeBranches = branches.filter((b) => b.isActive);
@@ -1390,30 +1086,17 @@ export default function App() {
       barcodeSource: 'FACTORY' | 'INTERNAL';
     }
   ): Promise<void> => {
-    if (staffSession?.token) {
-      const res = await fetch(apiUrl(`/api/products/${encodeURIComponent(variantId)}/barcode`), {
-        method: 'PATCH',
-        headers: staffHeaders(),
-        body: JSON.stringify(payload),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw new Error(data.error || 'Gagal menyimpan barcode ke server.');
-      }
-      await refreshBootstrap();
-      return;
+    assertStaffToken();
+    const res = await fetch(apiUrl(`/api/products/${encodeURIComponent(variantId)}/barcode`), {
+      method: 'PATCH',
+      headers: staffHeaders(),
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || 'Gagal menyimpan barcode ke server.');
     }
-    setVariants((prev) =>
-      prev.map((v) => {
-        if (v.id !== variantId) return v;
-        return {
-          ...v,
-          factoryBarcode: payload.factoryBarcode,
-          barcode: payload.barcode ?? v.barcode,
-          barcodeSource: payload.barcodeSource,
-        };
-      })
-    );
+    await refreshBootstrap();
   };
 
   const handleStaffAuthenticated = (session: ActiveStaffSession) => {
@@ -1623,7 +1306,6 @@ export default function App() {
                   : null
               }
               onCustomerGmailSignIn={handleOpenCustomerLogin}
-              onCompleteOrder={(o) => handleCompleteOrder(o)}
               onSubmitCheckout={handleStorefrontCheckout}
             />
           </main>
@@ -1730,7 +1412,6 @@ export default function App() {
               cashierDefaultName={staffSession.fullName}
               onOpenShift={handleOpenShift}
               onCloseShift={handleCloseShift}
-              onCompletePosOrder={(o, shfId) => handleCompleteOrder(o, shfId)}
               onSubmitPosTransaction={handleSubmitPosTransaction}
               onSyncOfflineBatch={handleSyncOfflineBatch}
               onUpdateVariantBarcode={handleUpdateVariantBarcode}
@@ -2207,7 +1888,6 @@ export default function App() {
                   hasBottomNav={true}
                   onOpenShift={handleOpenShift}
                   onCloseShift={handleCloseShift}
-                  onCompletePosOrder={(o, shfId) => handleCompleteOrder(o, shfId)}
                   onSubmitPosTransaction={handleSubmitPosTransaction}
                   onSyncOfflineBatch={handleSyncOfflineBatch}
                   onUpdateVariantBarcode={handleUpdateVariantBarcode}
