@@ -78,6 +78,29 @@ test('End-to-End UMKM Launch Readiness HTTP Smoke Suite (All Roles, All Core Flo
     assert.equal(reset.status, 200);
     const branchId = reset.data.branch.id;
 
+    // 3b. Verify GET /api/bootstrap sends Cache-Control: no-store and demo data stays wiped after cold reload
+    const postResetRes = await fetch(`${baseUrl}/api/bootstrap`);
+    assert.equal(postResetRes.status, 200);
+    assert.match(postResetRes.headers.get('cache-control') || '', /no-store/i);
+    const postResetData = (await postResetRes.json()) as {
+      storeSettings: { storeName: string };
+      branches: Array<{ id: string }>;
+      variants: unknown[];
+      orders: unknown[];
+    };
+    assert.equal(postResetData.storeSettings.storeName, 'Dapur Nusantara UMKM');
+    assert.equal(postResetData.branches.length, 1);
+    assert.equal(postResetData.variants.length, 0);
+    assert.equal(postResetData.orders.length, 0);
+
+    // Cold-start simulation: fresh app reading the same storePath must NOT re-seed demo data
+    const reloadedBundle = createApp({ storePath });
+    const reloadedSnap = reloadedBundle.persistentStore.getSnapshot();
+    assert.equal(reloadedSnap.storeSettings.storeName, 'Dapur Nusantara UMKM');
+    assert.equal(reloadedSnap.branches.length, 1);
+    assert.equal(reloadedSnap.variants.length, 0);
+    assert.equal(reloadedSnap.journals.length, 0);
+
     // 4. Last active branch cannot be deactivated
     const deactivateOnly = await apiJson<{ error: string }>(
       baseUrl,

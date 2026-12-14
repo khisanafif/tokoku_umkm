@@ -27,17 +27,7 @@ import {
   UserRole,
 } from '@tokoku/shared/enums';
 import { decAdd, decSub, decSum } from '@tokoku/shared/decimal';
-import {
-  SEED_AUDIT_LOGS,
-  SEED_BRANCHES,
-  SEED_BRANCH_STOCKS,
-  SEED_INQUIRIES,
-  SEED_JOURNALS,
-  SEED_POS_SHIFTS,
-  SEED_STOCK_MOVEMENTS,
-  SEED_TEMPLATES,
-  SEED_VARIANTS,
-} from '@tokoku/shared/seed';
+import { SEED_TEMPLATES } from '@tokoku/shared/seed';
 import {
   calculateFifoCogs,
   calculateWeightedAverageCost,
@@ -247,28 +237,31 @@ export default function App() {
       }
     : localCustomer;
 
-  // Core Omnichannel State (hydrated from persistent backend /api/bootstrap with offline cache fallback)
+  // Core Omnichannel State (hydrated from persistent backend /api/bootstrap with sanitized offline cache fallback)
   const cachedBoot = useRef(readCachedBootstrap()).current;
+  const [staffRestoreDone, setStaffRestoreDone] = useState<boolean>(
+    () => !readStoredStaffToken()
+  );
   const [storeSettings, setStoreSettings] = useState<StoreSettings>(
     cachedBoot?.storeSettings ?? DEFAULT_STORE_SETTINGS
   );
   const [branches, setBranches] = useState<BranchItem[]>(
-    cachedBoot?.branches?.length ? cachedBoot.branches : SEED_BRANCHES
+    cachedBoot?.branches?.length ? cachedBoot.branches : []
   );
   const [selectedBranchId, setSelectedBranchId] = useState<string>('ALL');
   const [variants, setVariants] = useState<ProductVariantItem[]>(
-    cachedBoot?.variants ?? SEED_VARIANTS
+    cachedBoot?.variants ?? []
   );
   const [stocks, setStocks] = useState<BranchStockItem[]>(
-    cachedBoot?.stocks ?? SEED_BRANCH_STOCKS
+    cachedBoot?.stocks ?? []
   );
   const [orders, setOrders] = useState<OrderItemRecord[]>([]);
-  const [journals, setJournals] = useState<JournalEntryItem[]>(SEED_JOURNALS);
-  const [shifts, setShifts] = useState<PosShiftItem[]>(SEED_POS_SHIFTS);
-  const [movements, setMovements] = useState<StockMovementItem[]>(SEED_STOCK_MOVEMENTS);
+  const [journals, setJournals] = useState<JournalEntryItem[]>([]);
+  const [shifts, setShifts] = useState<PosShiftItem[]>([]);
+  const [movements, setMovements] = useState<StockMovementItem[]>([]);
   const [templates, setTemplates] = useState<MessageTemplateItem[]>(SEED_TEMPLATES);
-  const [inquiries, setInquiries] = useState<StockInquiryItem[]>(SEED_INQUIRIES);
-  const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>(SEED_AUDIT_LOGS);
+  const [inquiries, setInquiries] = useState<StockInquiryItem[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
   const [syncingData, setSyncingData] = useState(false);
   const [syncWarning, setSyncWarning] = useState<string | null>(null);
   const guestSessionOrderIdsRef = useRef<Set<string>>(new Set());
@@ -305,6 +298,7 @@ export default function App() {
 
     void fetch(apiUrl('/api/staff/me'), {
       headers: { Authorization: `Bearer ${savedToken}` },
+      cache: 'no-store',
     })
       .then(async (res) => {
         if (!active) return;
@@ -334,6 +328,9 @@ export default function App() {
       })
       .catch(() => {
         // Offline or server temporarily unreachable; keep token for retry
+      })
+      .finally(() => {
+        if (active) setStaffRestoreDone(true);
       });
 
     return () => {
@@ -355,7 +352,7 @@ export default function App() {
         const headers: Record<string, string> = {};
         if (token) headers.Authorization = `Bearer ${token}`;
 
-        const res = await fetch(url, { headers });
+        const res = await fetch(url, { headers, cache: 'no-store' });
         if (!res.ok) {
           setSyncWarning('Server sedang sibuk atau belum merespons. Data terakhir yang tersimpan ditampilkan.');
           return;
@@ -363,7 +360,7 @@ export default function App() {
         const data = await res.json();
         setSyncWarning(null);
         if (data.storeSettings) setStoreSettings(data.storeSettings);
-        if (Array.isArray(data.branches) && data.branches.length > 0) setBranches(data.branches);
+        if (Array.isArray(data.branches)) setBranches(data.branches);
         if (Array.isArray(data.variants)) setVariants(data.variants);
         if (Array.isArray(data.stocks)) setStocks(data.stocks);
         if (Array.isArray(data.orders)) {
@@ -387,16 +384,29 @@ export default function App() {
         if (Array.isArray(data.inquiries)) setInquiries(data.inquiries);
         if (Array.isArray(data.auditLogs)) setAuditLogs(data.auditLogs);
 
-        // Cache public catalog & settings for resilient offline viewing (never caches HPP/staff secrets)
-        if (!token && typeof window !== 'undefined' && data.storeSettings) {
+        // Always refresh public offline cache (sanitized, never stores HPP/FIFO/staff secrets)
+        // so Admin resets/edits immediately overwrite any older cached demo catalog.
+        if (typeof window !== 'undefined' && data.storeSettings) {
           try {
+            const sanitizedVariants = Array.isArray(data.variants)
+              ? (data.variants as ProductVariantItem[])
+                  .filter((v) => v.isActive !== false)
+                  .map((v) => ({ ...v, defaultCostPrice: '0.00' }))
+              : [];
+            const sanitizedStocks = Array.isArray(data.stocks)
+              ? (data.stocks as BranchStockItem[]).map((s) => ({
+                  ...s,
+                  weightedAvgCost: '0.00',
+                  fifoBatches: [],
+                }))
+              : [];
             window.localStorage.setItem(
               BOOTSTRAP_CACHE_KEY,
               JSON.stringify({
                 storeSettings: data.storeSettings,
-                branches: data.branches,
-                variants: data.variants,
-                stocks: data.stocks,
+                branches: Array.isArray(data.branches) ? data.branches : [],
+                variants: sanitizedVariants,
+                stocks: sanitizedStocks,
               })
             );
           } catch {
@@ -413,8 +423,9 @@ export default function App() {
   );
 
   useEffect(() => {
+    if (!staffRestoreDone) return;
     void refreshBootstrap();
-  }, [refreshBootstrap]);
+  }, [staffRestoreDone, refreshBootstrap]);
 
   // Smart background refresh every 45s in Staff portals when browser tab is visible
   useEffect(() => {
@@ -853,6 +864,22 @@ export default function App() {
     if (!res.ok) {
       throw new Error(data.error || 'Gagal mereset data demo.');
     }
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.removeItem(BOOTSTRAP_CACHE_KEY);
+      } catch {
+        // ignore storage errors
+      }
+    }
+    if (data.storeSettings) setStoreSettings(data.storeSettings);
+    if (data.branch) setBranches([data.branch]);
+    setVariants([]);
+    setStocks([]);
+    setOrders([]);
+    setJournals([]);
+    setShifts([]);
+    setMovements([]);
+    setInquiries([]);
     setSelectedBranchId('ALL');
     await refreshBootstrap();
   };

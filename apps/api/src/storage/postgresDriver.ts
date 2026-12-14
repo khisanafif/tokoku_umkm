@@ -35,8 +35,15 @@ export class PostgresStoreDriver<TState extends object> {
       `SELECT "data" FROM "store_state" WHERE "id" = 1 LIMIT 1`
     );
 
-    if (rows.length > 0 && rows[0]?.data && typeof rows[0].data === 'object') {
-      return this.normalize(rows[0].data as Partial<TState>);
+    const rawData = rows[0]?.data;
+    const parsedData =
+      typeof rawData === 'string'
+        ? (JSON.parse(rawData) as Partial<TState>)
+        : rawData && typeof rawData === 'object'
+          ? (rawData as Partial<TState>)
+          : null;
+    if (rows.length > 0 && parsedData) {
+      return this.normalize(parsedData);
     }
 
     const seeded = this.createSeed();
@@ -82,9 +89,16 @@ export class PostgresStoreDriver<TState extends object> {
           `SELECT "data", "version" FROM "store_state" WHERE "id" = 1 FOR UPDATE`
         );
 
+        const lockedRaw = lockedRows[0]?.data;
+        const lockedParsed =
+          typeof lockedRaw === 'string'
+            ? (JSON.parse(lockedRaw) as Partial<TState>)
+            : lockedRaw && typeof lockedRaw === 'object'
+              ? (lockedRaw as Partial<TState>)
+              : null;
         const current =
-          lockedRows.length > 0 && lockedRows[0]?.data && typeof lockedRows[0].data === 'object'
-            ? this.normalize(lockedRows[0].data as Partial<TState>)
+          lockedRows.length > 0 && lockedParsed
+            ? this.normalize(lockedParsed)
             : this.createSeed();
 
         const draft = JSON.parse(JSON.stringify(current)) as TState;

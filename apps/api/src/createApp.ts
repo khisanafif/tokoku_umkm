@@ -139,6 +139,9 @@ export function createApp(options: CreateAppOptions = {}): NiagaOmniAppBundle {
 
   // Ensure fresh PostgreSQL state before every /api request & flush durable writes before responding
   app.use('/api', async (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
     try {
       await persistentStore.syncFromDriver();
       staffAuth.syncFromSnapshot(persistentStore.getSnapshot());

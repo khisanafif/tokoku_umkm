@@ -77,6 +77,8 @@ export function StoreSettingsView({
   const [resetWhatsapp, setResetWhatsapp] = useState('');
   const [resetBankInfo, setResetBankInfo] = useState('');
   const [resetBusy, setResetBusy] = useState(false);
+  const [resetError, setResetError] = useState<string | null>(null);
+  const [resetNotice, setResetNotice] = useState<string | null>(null);
 
   const [taxEnabled, setTaxEnabled] = useState(settings.taxEnabled);
   const [taxName, setTaxName] = useState(settings.taxName);
@@ -217,8 +219,13 @@ export function StoreSettingsView({
     }
   };
 
-  const handleResetDemoSubmit = async () => {
+  const handleResetDemoSubmit = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
     if (!onResetDemoStore) return;
+    setResetError(null);
+    setResetNotice(null);
+    setErrorMsg(null);
+    setSavedNotice(null);
     if (
       resetStoreName.trim().length < 2 ||
       resetBranchName.trim().length < 2 ||
@@ -226,12 +233,13 @@ export function StoreSettingsView({
       resetBranchAddress.trim().length < 4 ||
       resetWhatsapp.trim().length < 6
     ) {
-      setErrorMsg('Lengkapi Nama Toko, Cabang Utama, Kota, Alamat, dan Nomor WA untuk memulai toko baru.');
+      const msg =
+        'Lengkapi Nama Toko (min 2 huruf), Cabang Utama, Kota, Alamat (min 4 huruf), dan Nomor WA (min 6 angka) untuk menghapus data demo.';
+      setResetError(msg);
+      setErrorMsg(msg);
       return;
     }
     setResetBusy(true);
-    setErrorMsg(null);
-    setSavedNotice(null);
     try {
       await onResetDemoStore({
         storeName: resetStoreName.trim(),
@@ -242,11 +250,13 @@ export function StoreSettingsView({
         bankAccountInfo: resetBankInfo.trim() || undefined,
       });
       setShowResetBox(false);
-      setSavedNotice(
-        `Toko "${resetStoreName.trim()}" siap dipakai! Seluruh data demo sudah dibersihkan dan verifikasi pembayaran manual diaktifkan.`
-      );
+      const okMsg = `Toko "${resetStoreName.trim()}" siap dipakai! Seluruh data demo sudah dibersihkan secara permanen dan verifikasi pembayaran manual diaktifkan.`;
+      setResetNotice(okMsg);
+      setSavedNotice(okMsg);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Gagal mereset data demo.');
+      const errText = err instanceof Error ? err.message : 'Gagal mereset data demo.';
+      setResetError(errText);
+      setErrorMsg(errText);
     } finally {
       setResetBusy(false);
     }
@@ -336,6 +346,7 @@ export function StoreSettingsView({
   };
 
   return (
+    <div className="space-y-6">
     <form onSubmit={handleSubmit} className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
@@ -704,6 +715,7 @@ export function StoreSettingsView({
           </div>
         </section>
       </div>
+    </form>
 
       {/* Cadangan & Pemulihan Data Toko (Backup / Restore JSON) */}
       {staffToken && (
@@ -770,15 +782,32 @@ export function StoreSettingsView({
             </button>
           </div>
 
+          {resetNotice && (
+            <div className="bg-teal-50 border border-teal-200 rounded-lg p-3 text-xs text-teal-900 flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-teal-700 shrink-0" />
+              <span>{resetNotice}</span>
+            </div>
+          )}
+
           {showResetBox && (
-            <div className="bg-white border border-amber-200 rounded-lg p-4 space-y-3">
+            <form
+              onSubmit={handleResetDemoSubmit}
+              className="bg-white border border-amber-200 rounded-lg p-4 space-y-3"
+            >
+              {resetError && (
+                <div className="bg-red-50 border border-red-200 rounded-md p-2.5 text-xs text-red-800">
+                  {resetError}
+                </div>
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Nama Toko Usaha Anda
+                    Nama Toko Usaha Anda *
                   </label>
                   <input
                     type="text"
+                    required
+                    minLength={2}
                     value={resetStoreName}
                     onChange={(e) => setResetStoreName(e.target.value)}
                     placeholder="Contoh: Toko Berkah Jaya"
@@ -787,10 +816,12 @@ export function StoreSettingsView({
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Nomor WhatsApp Toko
+                    Nomor WhatsApp Toko *
                   </label>
                   <input
                     type="text"
+                    required
+                    minLength={6}
                     value={resetWhatsapp}
                     onChange={(e) => setResetWhatsapp(e.target.value)}
                     placeholder="081234567890"
@@ -799,10 +830,12 @@ export function StoreSettingsView({
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Nama Cabang Utama
+                    Nama Cabang Utama *
                   </label>
                   <input
                     type="text"
+                    required
+                    minLength={2}
                     value={resetBranchName}
                     onChange={(e) => setResetBranchName(e.target.value)}
                     placeholder="Cabang Pusat"
@@ -811,10 +844,12 @@ export function StoreSettingsView({
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Kota / Kabupaten
+                    Kota / Kabupaten *
                   </label>
                   <input
                     type="text"
+                    required
+                    minLength={2}
                     value={resetBranchCity}
                     onChange={(e) => setResetBranchCity(e.target.value)}
                     placeholder="Contoh: Semarang"
@@ -824,10 +859,12 @@ export function StoreSettingsView({
               </div>
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Alamat Lengkap Cabang Utama
+                  Alamat Lengkap Cabang Utama *
                 </label>
                 <input
                   type="text"
+                  required
+                  minLength={4}
                   value={resetBranchAddress}
                   onChange={(e) => setResetBranchAddress(e.target.value)}
                   placeholder="Jl. Merdeka No. 10, Kec. ..."
@@ -849,25 +886,27 @@ export function StoreSettingsView({
               <div className="flex justify-end gap-2 pt-1">
                 <button
                   type="button"
-                  onClick={() => setShowResetBox(false)}
+                  onClick={() => {
+                    setShowResetBox(false);
+                    setResetError(null);
+                  }}
                   className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md"
                 >
                   Batal
                 </button>
                 <button
-                  type="button"
+                  type="submit"
                   disabled={resetBusy}
-                  onClick={handleResetDemoSubmit}
                   className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-amber-700 hover:bg-amber-800 disabled:opacity-60 rounded-md"
                 >
                   {resetBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                   Bersihkan Demo &amp; Aktifkan Toko Saya
                 </button>
               </div>
-            </div>
+            </form>
           )}
         </section>
       )}
-    </form>
+    </div>
   );
 }
