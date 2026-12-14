@@ -216,7 +216,37 @@ export function calculateUmkmShippingFee(
     };
   }
 
-  const baseLabel = deliveryMethod === 'COD' ? 'COD (Bayar di Tempat)' : 'Antar / Kurir Toko';
+  if (deliveryMethod === 'COD') {
+    const baseLabel = 'COD / Ketemuan (Bayar di Tempat)';
+    if (manualOverride?.cost !== undefined && manualOverride.cost.trim() !== '') {
+      const normalized = decAdd(manualOverride.cost, '0.00');
+      if (decCompare(normalized, '0.00') < 0) {
+        throw new Error('Nominal ongkos kirim manual tidak boleh negatif.');
+      }
+      return {
+        deliveryMethod: 'COD',
+        cost: normalized,
+        courierLabel: baseLabel,
+        shippingNote:
+          manualOverride.shippingNote?.trim() ||
+          (decCompare(normalized, '0.00') > 0
+            ? `${baseLabel} (Biaya antar/ketemuan disepakati)`
+            : 'COD / Ketemuan di lokasi kesepakatan (Gratis Ongkir)'),
+        distanceKm: 0,
+      };
+    }
+    return {
+      deliveryMethod: 'COD',
+      cost: '0.00',
+      courierLabel: baseLabel,
+      shippingNote:
+        manualOverride?.shippingNote?.trim() ||
+        'COD / Ketemuan di lokasi kesepakatan (Gratis Ongkir)',
+      distanceKm: 0,
+    };
+  }
+
+  const baseLabel = 'Antar / Kurir Toko';
 
   // Manual override takes precedence when valid >= 0.00
   if (manualOverride?.cost !== undefined && manualOverride.cost.trim() !== '') {
@@ -1155,7 +1185,7 @@ export function renderWhatsAppTemplate(
     channel: order.channel,
     payment_status:
       order.deliveryMethod === 'COD' && decCompare(order.remainingBalance, '0.00') > 0
-        ? `COD — Bayar saat barang tiba (${formatIDR(order.remainingBalance)})`
+        ? `COD / Ketemuan — Bayar di tempat (${formatIDR(order.remainingBalance)})`
         : decCompare(order.remainingBalance, '0.00') > 0
           ? `DP LUNAS (${formatIDR(order.paidAmount)} / Sisa ${formatIDR(order.remainingBalance)})`
           : 'LUNAS',

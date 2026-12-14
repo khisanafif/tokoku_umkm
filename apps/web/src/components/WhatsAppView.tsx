@@ -1802,7 +1802,7 @@ export function WhatsAppView({
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
                 >
                   <option value="STORE_COURIER">Antar / Kurir Toko / Ekspedisi</option>
-                  <option value="COD">COD (Bayar di Tempat)</option>
+                  <option value="COD">COD / Ketemuan (Bayar di Tempat)</option>
                   <option value="PICKUP">Ambil di Toko (Rp 0)</option>
                 </select>
               </div>
@@ -2032,11 +2032,17 @@ export function WhatsAppView({
                   <label className="block text-xs font-medium text-slate-700 mb-1">Pengiriman</label>
                   <select
                     value={manualDelivery}
-                    onChange={(e) => setManualDelivery(e.target.value as DeliveryMethod)}
+                    onChange={(e) => {
+                      const next = e.target.value as DeliveryMethod;
+                      setManualDelivery(next);
+                      if (next === 'COD' || next === 'PICKUP') {
+                        setManualShipCost('0');
+                      }
+                    }}
                     className="w-full px-2.5 py-2 text-xs bg-white border border-slate-300 rounded-md"
                   >
                     <option value="STORE_COURIER">Kurir Toko / Ekspedisi</option>
-                    <option value="COD">COD (Bayar di Tempat)</option>
+                    <option value="COD">COD / Ketemuan (Gratis / Bayar di Tempat)</option>
                     <option value="PICKUP">Ambil di Toko (Rp 0)</option>
                   </select>
                 </div>
@@ -2067,26 +2073,34 @@ export function WhatsAppView({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-medium text-slate-700 mb-1">
-                      Alamat Pengiriman
+                      {manualDelivery === 'COD' ? 'Lokasi Ketemuan COD' : 'Alamat Pengiriman'}
                     </label>
                     <input
                       type="text"
                       required
                       value={manualAddress}
                       onChange={(e) => setManualAddress(e.target.value)}
-                      placeholder="Jl. Mawar No. 5, Kec. ..."
+                      placeholder={
+                        manualDelivery === 'COD'
+                          ? 'Contoh: Depan Masjid / Alun-alun / patokan ketemuan'
+                          : 'Jl. Mawar No. 5, Kec. ...'
+                      }
                       className="w-full px-2.5 py-2 text-xs border border-slate-300 rounded-md"
                     />
                   </div>
                   <div>
                     <label className="block text-xs font-medium text-slate-700 mb-1">
-                      Keterangan Kurir / Ongkir
+                      {manualDelivery === 'COD' ? 'Catatan Ketemuan (Opsional)' : 'Keterangan Kurir / Ongkir'}
                     </label>
                     <input
                       type="text"
                       value={manualShipNote}
                       onChange={(e) => setManualShipNote(e.target.value)}
-                      placeholder="Misal: GoSend / JNE REG"
+                      placeholder={
+                        manualDelivery === 'COD'
+                          ? 'Misal: Ketemuan jam 16.00'
+                          : 'Misal: GoSend / JNE REG'
+                      }
                       className="w-full px-2.5 py-2 text-xs border border-slate-300 rounded-md"
                     />
                   </div>

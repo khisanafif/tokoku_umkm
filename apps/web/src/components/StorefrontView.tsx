@@ -486,9 +486,9 @@ export function StorefrontView({
     );
   };
 
-  // Auto-estimate distance shortly after buyer finishes typing a real address in checkout
+  // Auto-estimate distance shortly after buyer finishes typing a real address for courier delivery
   useEffect(() => {
-    if (!cartOpen) return;
+    if (!cartOpen || deliveryMethod !== 'STORE_COURIER') return;
     const clean = shippingAddress.trim();
     if (clean.length < 8) return;
     const reqKey = `ADDR:${selectedBranchId}:${clean.toLowerCase()}`;
@@ -498,7 +498,7 @@ export function StorefrontView({
     }, 950);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [shippingAddress, selectedBranchId, cartOpen]);
+  }, [shippingAddress, selectedBranchId, cartOpen, deliveryMethod]);
 
   const categories = useMemo(() => {
     const base =
@@ -626,14 +626,16 @@ export function StorefrontView({
     };
   }, [storeSettings.poPaymentPolicy, storeSettings.poDpPercent]);
 
+  const hasResolvedCourierDistance = Boolean(geoEstimate || gpsCoords || showManualDistance);
+  const courierDistanceKm =
+    !showManualDistance && geoEstimate
+      ? geoEstimate.distanceKm
+      : !showManualDistance && gpsCoords
+        ? (routedCandidate?.distanceKm ?? Math.max(0, Number(manualDistanceKm) || 0))
+        : Math.max(0, Number(manualDistanceKm) || 0);
+
   const activeDistanceKm =
-    deliveryMethod === 'PICKUP'
-      ? 0
-      : !showManualDistance && geoEstimate
-        ? geoEstimate.distanceKm
-        : !showManualDistance && gpsCoords
-          ? (routedCandidate?.distanceKm ?? Math.max(0, Number(manualDistanceKm) || 0))
-          : Math.max(0, Number(manualDistanceKm) || 0);
+    deliveryMethod === 'STORE_COURIER' ? courierDistanceKm : 0;
 
   const umkmShipping = useMemo(() => {
     return calculateUmkmShippingFee(deliveryMethod, activeDistanceKm, storeSettings);
@@ -788,18 +790,22 @@ export function StorefrontView({
       return;
     }
     if (deliveryMethod !== 'PICKUP' && !shippingAddress.trim()) {
-      setFormError('Alamat pengiriman lengkap wajib diisi untuk opsi antar / COD.');
+      setFormError(
+        deliveryMethod === 'COD'
+          ? 'Lokasi ketemuan COD wajib diisi.'
+          : 'Alamat pengiriman lengkap wajib diisi untuk pengiriman kurir.'
+      );
       return;
     }
 
     setSubmittingCheckout(true);
     try {
-      // Ensure real road distance is resolved if buyer clicked submit right after typing address
+      // Ensure real road distance is resolved if buyer clicked submit right after typing address for courier delivery
       let resolvedDistanceKm = activeDistanceKm;
       let resolvedShippingNote = umkmShipping.shippingNote;
       const addrKey = `ADDR:${activeFulfillmentBranch.id}:${shippingAddress.trim().toLowerCase()}`;
       if (
-        deliveryMethod !== 'PICKUP' &&
+        deliveryMethod === 'STORE_COURIER' &&
         !showManualDistance &&
         shippingAddress.trim().length >= 3 &&
         (!geoEstimate || (geoEstimate.via === 'ADDRESS' && lastEstimatedKeyRef.current !== addrKey))
@@ -1811,42 +1817,45 @@ export function StorefrontView({
                       </div>
                     </div>
 
-                    {/* Step 1: Alamat & Estimasi Jarak Otomatis SEBELUM Pilih Pengiriman */}
+                    {/* Step 1: Alamat / Lokasi Ketemuan & Estimasi Jarak Otomatis SEBELUM Pilih Pengiriman */}
                     <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-2.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <label
                           htmlFor="checkout-address"
                           className="text-xs font-semibold text-slate-800"
                         >
-                          Alamat Pengiriman{' '}
-                          {deliveryMethod === 'PICKUP' && (
-                            <span className="font-normal text-slate-500">(Opsional untuk Ambil di Toko)</span>
-                          )}
+                          {deliveryMethod === 'COD'
+                            ? 'Lokasi Ketemuan COD'
+                            : deliveryMethod === 'PICKUP'
+                              ? 'Alamat (Opsional — Ambil di Toko)'
+                              : 'Alamat Pengiriman'}
                         </label>
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            disabled={gpsBusy || geoLoading}
-                            onClick={handleUseMyGps}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-teal-800 bg-white hover:bg-teal-50 border border-teal-200 rounded-md disabled:opacity-50"
-                          >
-                            <LocateFixed className="w-3 h-3" />
-                            {gpsBusy ? 'Mencari GPS...' : 'Pakai GPS'}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={geoLoading || shippingAddress.trim().length < 3}
-                            onClick={() => void estimateDistanceFromAddress(shippingAddress)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md disabled:opacity-50"
-                          >
-                            {geoLoading ? (
-                              <Loader2 className="w-3 h-3 animate-spin" />
-                            ) : (
-                              <MapPin className="w-3 h-3" />
-                            )}
-                            {geoLoading ? 'Menghitung...' : 'Hitung Jarak'}
-                          </button>
-                        </div>
+                        {deliveryMethod === 'STORE_COURIER' && (
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={gpsBusy || geoLoading}
+                              onClick={handleUseMyGps}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-teal-800 bg-white hover:bg-teal-50 border border-teal-200 rounded-md disabled:opacity-50"
+                            >
+                              <LocateFixed className="w-3 h-3" />
+                              {gpsBusy ? 'Mencari GPS...' : 'Pakai GPS'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={geoLoading || shippingAddress.trim().length < 3}
+                              onClick={() => void estimateDistanceFromAddress(shippingAddress)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md disabled:opacity-50"
+                            >
+                              {geoLoading ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <MapPin className="w-3 h-3" />
+                              )}
+                              {geoLoading ? 'Menghitung...' : 'Hitung Jarak'}
+                            </button>
+                          </div>
+                        )}
                       </div>
 
                       <textarea
@@ -1858,7 +1867,11 @@ export function StorefrontView({
                           setShippingAddress(e.target.value);
                           setGeoError(null);
                         }}
-                        placeholder={`Contoh: Jl. Sudirman No. 15, Kec. ..., ${activeFulfillmentBranch.city}`}
+                        placeholder={
+                          deliveryMethod === 'COD'
+                            ? `Contoh: Depan minimarket / alun-alun / titik ketemuan di ${activeFulfillmentBranch.city}...`
+                            : `Contoh: Jl. Sudirman No. 15, Kec. ..., ${activeFulfillmentBranch.city}`
+                        }
                         className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600"
                       />
 
@@ -1870,16 +1883,24 @@ export function StorefrontView({
                             <strong className="text-slate-900">{activeFulfillmentBranch.name}</strong>{' '}
                             ({activeFulfillmentBranch.city})
                           </span>
-                          <button
-                            type="button"
-                            onClick={() => setShowManualDistance((prev) => !prev)}
-                            className="text-teal-700 hover:underline font-medium"
-                          >
-                            {showManualDistance ? 'Sembunyikan input manual' : 'Ubah jarak manual'}
-                          </button>
+                          {deliveryMethod === 'STORE_COURIER' && (
+                            <button
+                              type="button"
+                              onClick={() => setShowManualDistance((prev) => !prev)}
+                              className="text-teal-700 hover:underline font-medium"
+                            >
+                              {showManualDistance ? 'Sembunyikan input manual' : 'Ubah jarak manual'}
+                            </button>
+                          )}
                         </div>
 
-                        {geoEstimate && !showManualDistance && (
+                        {deliveryMethod === 'COD' && (
+                          <p className="text-[11px] text-teal-800 bg-teal-50/70 border border-teal-200 rounded-lg px-2.5 py-1.5">
+                            COD dilakukan dengan <strong>ketemuan / bayar di tempat</strong> (gratis ongkir). Tulis lokasi ketemuan &amp; konfirmasi waktu lewat WhatsApp setelah pesan.
+                          </p>
+                        )}
+
+                        {deliveryMethod === 'STORE_COURIER' && geoEstimate && !showManualDistance && (
                           <div className="bg-teal-50/80 border border-teal-200 rounded-lg px-2.5 py-2 text-teal-950 space-y-1">
                             <div className="flex items-center justify-between gap-2 font-semibold">
                               <span>
@@ -1917,19 +1938,19 @@ export function StorefrontView({
                           </div>
                         )}
 
-                        {geoError && (
+                        {deliveryMethod === 'STORE_COURIER' && geoError && (
                           <div className="bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 text-amber-900">
                             {geoError}
                           </div>
                         )}
 
-                        {!geoEstimate && !geoLoading && !showManualDistance && (
+                        {deliveryMethod === 'STORE_COURIER' && !geoEstimate && !geoLoading && !showManualDistance && (
                           <p className="text-[11px] text-slate-500">
-                            Ketik alamat lengkap (jalan, kecamatan, kota) atau klik <strong>Pakai GPS</strong> untuk menghitung jarak &amp; ongkir otomatis.
+                            Ketik alamat lengkap (jalan, kecamatan, kota) atau klik <strong>Pakai GPS</strong> untuk menghitung jarak &amp; ongkir kurir otomatis.
                           </p>
                         )}
 
-                        {showManualDistance && (
+                        {deliveryMethod === 'STORE_COURIER' && showManualDistance && (
                           <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-200">
                             <label htmlFor="checkout-distance-km" className="text-[11px] text-slate-700">
                               Perkiraan jarak manual ke cabang (km):
@@ -1949,7 +1970,7 @@ export function StorefrontView({
                       </div>
                     </div>
 
-                    {/* Step 2: Pilih Metode Pengiriman (otomatis pakai jarak riil di atas) */}
+                    {/* Step 2: Pilih Metode Pengiriman */}
                     <div>
                       <div className="block text-xs font-semibold text-slate-700 mb-1.5">
                         Pilih Metode Pengiriman
@@ -1967,30 +1988,6 @@ export function StorefrontView({
                           <span className="text-xs font-semibold">Ambil di Toko (Pickup)</span>
                           <span className="text-xs font-bold font-mono text-emerald-700">Gratis</span>
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => setDeliveryMethod('STORE_COURIER')}
-                          className={`flex items-center justify-between px-3 py-2.5 text-left rounded-xl border transition-all ${
-                            deliveryMethod === 'STORE_COURIER'
-                              ? 'bg-teal-50 border-teal-600 text-teal-950 ring-1 ring-teal-600/20'
-                              : 'bg-white border-slate-200 text-slate-700 hover:border-slate-300'
-                          }`}
-                        >
-                          <span className="text-xs font-semibold">
-                            Antar Kurir Toko ({deliveryMethod === 'PICKUP' ? (geoEstimate?.distanceKm ?? (Number(manualDistanceKm) || 0)) : activeDistanceKm} km)
-                          </span>
-                          <span className="text-xs font-bold font-mono">
-                            {formatIDR(
-                              calculateUmkmShippingFee(
-                                'STORE_COURIER',
-                                deliveryMethod === 'PICKUP'
-                                  ? (geoEstimate?.distanceKm ?? (Number(manualDistanceKm) || 0))
-                                  : activeDistanceKm,
-                                storeSettings
-                              ).cost
-                            )}
-                          </span>
-                        </button>
                         {codEnabled && (
                           <button
                             type="button"
@@ -2001,22 +1998,51 @@ export function StorefrontView({
                                 : 'bg-white border-slate-200 text-slate-700 hover:border-slate-300'
                             }`}
                           >
-                            <span className="text-xs font-semibold">
-                              COD / Bayar di Tempat ({deliveryMethod === 'PICKUP' ? (geoEstimate?.distanceKm ?? (Number(manualDistanceKm) || 0)) : activeDistanceKm} km)
-                            </span>
-                            <span className="text-xs font-bold font-mono">
-                              {formatIDR(
-                                calculateUmkmShippingFee(
-                                  'COD',
-                                  deliveryMethod === 'PICKUP'
-                                    ? (geoEstimate?.distanceKm ?? (Number(manualDistanceKm) || 0))
-                                    : activeDistanceKm,
-                                  storeSettings
-                                ).cost
-                              )}
+                            <div>
+                              <span className="text-xs font-semibold block">
+                                COD / Ketemuan (Bayar di Tempat)
+                              </span>
+                              <span className="text-[10px] text-slate-500">
+                                Janjian ketemuan &amp; bayar langsung saat barang diterima
+                              </span>
+                            </div>
+                            <span className="text-xs font-bold font-mono text-emerald-700 shrink-0">
+                              Gratis
                             </span>
                           </button>
                         )}
+                        <button
+                          type="button"
+                          onClick={() => setDeliveryMethod('STORE_COURIER')}
+                          className={`flex items-center justify-between px-3 py-2.5 text-left rounded-xl border transition-all ${
+                            deliveryMethod === 'STORE_COURIER'
+                              ? 'bg-teal-50 border-teal-600 text-teal-950 ring-1 ring-teal-600/20'
+                              : 'bg-white border-slate-200 text-slate-700 hover:border-slate-300'
+                          }`}
+                        >
+                          <div>
+                            <span className="text-xs font-semibold block">
+                              Antar Kurir Toko
+                              {hasResolvedCourierDistance ? ` (${courierDistanceKm} km)` : ''}
+                            </span>
+                            {!hasResolvedCourierDistance && (
+                              <span className="text-[10px] text-slate-500">
+                                Isi alamat di atas untuk hitung jarak otomatis
+                              </span>
+                            )}
+                          </div>
+                          <span className="text-xs font-bold font-mono shrink-0">
+                            {hasResolvedCourierDistance
+                              ? formatIDR(
+                                  calculateUmkmShippingFee(
+                                    'STORE_COURIER',
+                                    courierDistanceKm,
+                                    storeSettings
+                                  ).cost
+                                )
+                              : `Mulai ${formatIDR(storeSettings.minShippingFee)}`}
+                          </span>
+                        </button>
                       </div>
                       <p className="text-[11px] text-slate-500 mt-1.5">{umkmShipping.shippingNote}</p>
                     </div>

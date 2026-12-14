@@ -125,24 +125,37 @@ test('Optional tax toggle and COD shipping calculate accurately and produce bala
     );
 
     const readyVariant = store.getSnapshot().variants.find((v) => !v.isPreorder)!;
+    // COD (Ketemuan / Bayar di Tempat) is free meetup shipping (Rp 0)
     const res = service.checkoutOrder({
       branchId: 'br-jkt-01',
       customerName: 'Bapak Hendra',
       customerWhatsapp: '6281199887766',
-      shippingAddress: 'Jl. Kemang Raya No. 12',
+      shippingAddress: 'Depan Minimarket Kemang Raya',
       deliveryMethod: 'COD',
-      distanceKm: 1, // 1 * 3000 < min 6000 => 6000.00
       paymentMethod: PaymentMethod.COD,
       items: [{ variantId: readyVariant.id, qty: 1, tierType: PriceTierType.RETAIL }],
     });
 
-    assert.equal(res.order.shippingCost, '6000.00');
+    assert.equal(res.order.shippingCost, '0.00');
     assert.notEqual(res.order.taxTotal, '0.00');
     assert.equal(res.order.paidAmount, '0.00');
     assert.equal(res.order.remainingBalance, res.order.grandTotal);
     assert.equal(res.journal.totalDebit, res.journal.totalCredit);
     assert.ok(res.journal.lines.some((l) => l.accountCode === '2102'));
     assert.ok(res.journal.lines.some((l) => l.accountCode === '1103'));
+
+    // Store Courier applies distance rate & minShippingFee (1 * 3000 < min 6000 => 6000.00)
+    const courierRes = service.checkoutOrder({
+      branchId: 'br-jkt-01',
+      customerName: 'Ibu Santi',
+      customerWhatsapp: '6281199887755',
+      shippingAddress: 'Jl. Kemang Raya No. 12',
+      deliveryMethod: 'STORE_COURIER',
+      distanceKm: 1,
+      paymentMethod: PaymentMethod.BANK_TRANSFER,
+      items: [{ variantId: readyVariant.id, qty: 1, tierType: PriceTierType.RETAIL }],
+    });
+    assert.equal(courierRes.order.shippingCost, '6000.00');
   } finally {
     if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
   }

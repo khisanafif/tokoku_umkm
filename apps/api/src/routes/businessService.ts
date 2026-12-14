@@ -2640,7 +2640,7 @@ export class BusinessService {
         nextDelivery === 'PICKUP'
           ? 'Ambil di Toko (Pickup)'
           : nextDelivery === 'COD'
-            ? 'COD (Bayar di Tempat)'
+            ? 'COD / Ketemuan (Bayar di Tempat)'
             : 'Antar / Kurir Toko';
 
       const taxableBase = decSub(order.itemsSubtotal, order.discountTotal);

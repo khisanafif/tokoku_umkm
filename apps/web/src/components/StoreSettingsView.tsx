@@ -47,7 +47,7 @@ const PAYMENT_OPTIONS: Array<{
   { key: 'BANK_TRANSFER', label: 'Transfer Bank Manual', desc: 'Konfirmasi pelunasan manual oleh Admin' },
   { key: 'E_WALLET', label: 'E-Wallet', desc: 'GoPay, OVO, DANA, ShopeePay' },
   { key: 'CARD_DEBIT_CREDIT', label: 'Kartu Debit & Kredit', desc: 'Mesin EDC kasir fisik' },
-  { key: 'COD', label: 'COD (Bayar di Tempat)', desc: 'Kurir toko menagih tunai saat pengantaran' },
+  { key: 'COD', label: 'COD / Ketemuan (Bayar di Tempat)', desc: 'Ketemuan & bayar tunai di tempat (gratis ongkir)' },
 ];
 
 export function StoreSettingsView({
@@ -541,9 +541,9 @@ export function StoreSettingsView({
         {/* Ongkir UMKM */}
         <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
           <div className="border-b border-slate-100 pb-3">
-            <h2 className="text-base font-semibold text-slate-900">Tarif Ongkir Kurir Toko &amp; COD</h2>
+            <h2 className="text-base font-semibold text-slate-900">Tarif Ongkir Kurir Toko</h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Ambil di Toko (Pickup) selalu Rp 0. Jarak otomatis dihitung dari cabang terdekat.
+              Ambil di Toko (Pickup) dan COD / Ketemuan gratis ongkir (Rp 0). Tarif per km hanya berlaku untuk Antar Kurir Toko.
             </p>
           </div>
 
