@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { AlertTriangle, Camera, CheckCircle2, Loader2, RotateCcw, Save } from 'lucide-react';
+import { AlertTriangle, Camera, CheckCircle2, Download, Loader2, RotateCcw, Save, Upload } from 'lucide-react';
 import { formatIDR } from '@tokoku/shared/decimal';
 import type {
   EnabledPaymentMethodsConfig,
@@ -9,6 +9,7 @@ import type {
   StoreSettings,
 } from '@tokoku/shared/types';
 import { compressImageFileToDataUrl } from '../lib/imageUpload';
+import { apiUrl } from '../lib/apiClient';
 
 export interface ResetDemoStorePayload {
   storeName: string;
@@ -22,6 +23,8 @@ export interface ResetDemoStorePayload {
 
 interface StoreSettingsViewProps {
   settings: StoreSettings;
+  staffToken?: string;
+  onBackupRestored?: () => Promise<void> | void;
   onSaveSettings: (
     patch: Partial<
       Omit<StoreSettings, 'updatedAt' | 'enabledPaymentMethods' | 'enabledPriceTiers'>
@@ -49,6 +52,8 @@ const PAYMENT_OPTIONS: Array<{
 
 export function StoreSettingsView({
   settings,
+  staffToken,
+  onBackupRestored,
   onSaveSettings,
   onResetDemoStore,
 }: StoreSettingsViewProps) {
@@ -96,8 +101,82 @@ export function StoreSettingsView({
   );
 
   const [saving, setSaving] = useState(false);
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [restoreBusy, setRestoreBusy] = useState(false);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const handleRestoreBackupFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !staffToken) return;
+
+    const confirmed = window.confirm(
+      `Pulihkan data toko dari file "${file.name}"?\n\nData produk, stok, pesanan, dan jurnal saat ini akan diganti dengan isi file backup (akun login staf tetap aman).`
+    );
+    if (!confirmed) return;
+
+    setRestoreBusy(true);
+    setErrorMsg(null);
+    setSavedNotice(null);
+    try {
+      const rawText = await file.text();
+      const parsed = JSON.parse(rawText);
+      const res = await fetch(apiUrl('/api/store/restore'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${staffToken}`,
+        },
+        body: JSON.stringify(parsed),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Gagal memulihkan file backup JSON.');
+      }
+      if (onBackupRestored) await onBackupRestored();
+      setSavedNotice(
+        `Backup berhasil dipulihkan: ${data.restoredBranches} cabang, ${data.restoredVariants} produk, ${data.restoredOrders} pesanan, ${data.restoredJournals} jurnal.`
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'File JSON backup tidak valid atau gagal dipulihkan.'
+      );
+    } finally {
+      setRestoreBusy(false);
+    }
+  };
+
+  const handleDownloadBackup = async () => {
+    if (!staffToken) return;
+    setBackupBusy(true);
+    setErrorMsg(null);
+    setSavedNotice(null);
+    try {
+      const res = await fetch(apiUrl('/api/store/backup'), {
+        headers: { Authorization: `Bearer ${staffToken}` },
+      });
+      if (!res.ok) throw new Error('Gagal mengunduh cadangan data dari server.');
+      const data = await res.json();
+      const json = JSON.stringify(data, null, 2);
+      const blob = new Blob([json], { type: 'application/json;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `backup-${(settings.storeName || 'tokoku').toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      setSavedNotice('Cadangan data lengkap toko (JSON) berhasil diunduh ke perangkat Anda.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal mengunduh backup data.');
+    } finally {
+      setBackupBusy(false);
+    }
+  };
 
   useEffect(() => {
     setStoreName(settings.storeName);
@@ -625,6 +704,46 @@ export function StoreSettingsView({
           </div>
         </section>
       </div>
+
+      {/* Cadangan & Pemulihan Data Toko (Backup / Restore JSON) */}
+      {staffToken && (
+        <section className="bg-white border border-slate-200 rounded-lg p-5 flex flex-wrap items-center justify-between gap-4">
+          <div className="max-w-xl">
+            <h2 className="text-base font-semibold text-slate-900">
+              Cadangkan &amp; Pulihkan Data Toko (Arsip JSON)
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Unduh salinan lengkap produk, stok cabang, pesanan, jurnal akuntansi, dan pengaturan toko untuk arsip bulanan — atau pulihkan kembali dari file backup JSON kapan saja (password staf tetap aman).
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={backupBusy || restoreBusy}
+              onClick={() => void handleDownloadBackup()}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-teal-900 bg-teal-50 hover:bg-teal-100 border border-teal-200 disabled:opacity-60 rounded-md whitespace-nowrap"
+            >
+              {backupBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+              {backupBusy ? 'Mengunduh...' : 'Unduh Backup JSON'}
+            </button>
+            <label
+              className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-slate-800 bg-white hover:bg-slate-50 border border-slate-300 rounded-md whitespace-nowrap cursor-pointer ${
+                restoreBusy || backupBusy ? 'opacity-60 pointer-events-none' : ''
+              }`}
+            >
+              {restoreBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
+              <span>{restoreBusy ? 'Memulihkan...' : 'Pulihkan Backup (.json)'}</span>
+              <input
+                type="file"
+                accept=".json,application/json"
+                disabled={restoreBusy || backupBusy}
+                onChange={(e) => void handleRestoreBackupFile(e)}
+                className="sr-only"
+              />
+            </label>
+          </div>
+        </section>
+      )}
 
       {/* Mulai Toko Baru / Bersihkan Data Demo */}
       {onResetDemoStore && (

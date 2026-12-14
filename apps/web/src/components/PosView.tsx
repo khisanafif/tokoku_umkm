@@ -3,10 +3,12 @@ import {
   Barcode,
   Camera,
   CloudOff,
+  History,
   Loader2,
   Minus,
   Plus,
   Printer,
+  QrCode,
   RefreshCw,
   Search,
   ShoppingBag,
@@ -14,6 +16,7 @@ import {
   Tag,
   Trash2,
   Truck,
+  User as UserIcon,
   Wifi,
   X,
 } from 'lucide-react';
@@ -71,6 +74,7 @@ interface PosViewProps {
   variants: ProductVariantItem[];
   stocks: BranchStockItem[];
   shifts: PosShiftItem[];
+  orders?: OrderItemRecord[];
   storeSettings?: StoreSettings;
   cashierDefaultName?: string;
   hasBottomNav?: boolean;
@@ -81,6 +85,9 @@ interface PosViewProps {
     branchId: string;
     posShiftId: string;
     offlineClientTxId?: string;
+    customerName?: string;
+    customerWhatsapp?: string;
+    buyerNote?: string;
     deliveryMethod?: DeliveryMethod;
     manualShippingCost?: string;
     shippingNote?: string;
@@ -117,6 +124,7 @@ export function PosView({
   variants,
   stocks,
   shifts,
+  orders = [],
   storeSettings = DEFAULT_STORE_SETTINGS,
   cashierDefaultName = '',
   hasBottomNav = false,
@@ -134,7 +142,8 @@ export function PosView({
   const [lastScanNotice, setLastScanNotice] = useState<string | null>(null);
   const [labelModalOpen, setLabelModalOpen] = useState(false);
   const [labelVariantId, setLabelVariantId] = useState<string | null>(null);
-  const [receiptModalOpen, setReceiptModalOpen] = useState(false);
+  const [receiptModalOrder, setReceiptModalOrder] = useState<OrderItemRecord | null>(null);
+  const [qrisModalOpen, setQrisModalOpen] = useState(false);
   const [cameraScanOpen, setCameraScanOpen] = useState(false);
   const barcodeInputRef = useRef<HTMLInputElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -147,16 +156,45 @@ export function PosView({
   const [openingCashInput, setOpeningCashInput] = useState('500000');
   const [closingCashInput, setClosingCashInput] = useState('');
   const [discountInput, setDiscountInput] = useState('');
+  const [posCustomerName, setPosCustomerName] = useState('');
+  const [posCustomerWa, setPosCustomerWa] = useState('');
+  const [showCustomerFields, setShowCustomerFields] = useState(false);
   const [cashSplitInput, setCashSplitInput] = useState('');
   const [secondaryMethod, setSecondaryMethod] = useState<PaymentMethod>(PaymentMethod.QRIS);
   const [deliveryMode, setDeliveryMode] = useState<'PICKUP' | 'STORE_COURIER'>('PICKUP');
   const [manualShippingInput, setManualShippingInput] = useState('');
   const [shippingNoteInput, setShippingNoteInput] = useState('');
-  const [isOfflineMode, setIsOfflineMode] = useState(false);
+  const [isOfflineMode, setIsOfflineMode] = useState(
+    () => typeof navigator !== 'undefined' && !navigator.onLine
+  );
   const [offlineQueue, setOfflineQueue] = useState<OfflinePosQueueRecord[]>([]);
   const [lastReceipt, setLastReceipt] = useState<OrderItemRecord | null>(null);
+  const [lastCashChange, setLastCashChange] = useState<DecimalStr>('0.00');
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [posError, setPosError] = useState<string | null>(null);
+
+  // Auto-detect real browser offline/online state so POS never stalls when Wi-Fi drops
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleOffline = () => {
+      setIsOfflineMode(true);
+      setStatusMessage(
+        'Koneksi internet terputus — Mode Offline IndexedDB aktif otomatis. Kasir tetap bisa bertransaksi.'
+      );
+    };
+    const handleOnline = () => {
+      setIsOfflineMode(false);
+      setStatusMessage(
+        'Koneksi internet kembali online! Jika ada antrean offline, klik "Sinkronkan Antrean Offline".'
+      );
+    };
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('online', handleOnline);
+    return () => {
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('online', handleOnline);
+    };
+  }, []);
 
   useEffect(() => {
     if (cashierDefaultName) {
@@ -203,6 +241,14 @@ export function PosView({
   const activeShift = useMemo(
     () => shifts.find((s) => s.branchId === branch.id && s.status === 'OPEN') ?? null,
     [shifts, branch.id]
+  );
+
+  const recentPosOrders = useMemo(
+    () =>
+      orders
+        .filter((o) => o.branchId === branch.id && o.channel === SalesChannel.POS)
+        .slice(0, 8),
+    [orders, branch.id]
   );
 
   const readyVariants = useMemo(
@@ -545,8 +591,8 @@ export function PosView({
       channel: SalesChannel.POS,
       orderType: OrderType.READY_STOCK,
       status: OrderStatus.COMPLETED,
-      customerName: 'Pelanggan Walk-In POS',
-      customerWhatsapp: '-',
+      customerName: posCustomerName.trim() || 'Pelanggan Walk-In POS',
+      customerWhatsapp: posCustomerWa.trim() || '-',
       shippingAddress:
         deliveryMode === 'STORE_COURIER'
           ? `Antar Kurir Toko (${resolvedShippingNote})`
@@ -581,61 +627,87 @@ export function PosView({
       setCart([]);
       setCartTxCode(createUniquePosTxCode(branch.code));
       setDiscountInput('');
+      setPosCustomerName('');
+      setPosCustomerWa('');
+      setShowCustomerFields(false);
       setCashSplitInput('');
       setDeliveryMode('PICKUP');
       setManualShippingInput('');
       setShippingNoteInput('');
     };
 
+    const queueToOfflineDb = async (reasonPrefix: string) => {
+      const queuedOrder: OrderItemRecord = { ...orderRecord, offlineQueued: true };
+      await posDb.offlineQueue.add({
+        offlineClientTxId: txCode,
+        branchId: branch.id,
+        priceTier: posPriceTier,
+        payload: queuedOrder,
+        synced: 0,
+        queuedAt: new Date().toISOString(),
+      });
+      await loadOfflineQueue(branch.id);
+      setLastReceipt(queuedOrder);
+      setLastCashChange(changeSnapshot);
+      resetPosCheckoutForm();
+      setStatusMessage(
+        `${reasonPrefix} Transaksi ${txCode} disimpan aman ke IndexedDB (offline). Klik "Sinkronkan Antrean Offline" saat internet pulih.`
+      );
+    };
+
     setIsSubmitting(true);
     try {
       if (isOfflineMode) {
-        await posDb.offlineQueue.add({
-          offlineClientTxId: txCode,
-          branchId: branch.id,
-          payload: orderRecord,
-          synced: 0,
-          queuedAt: new Date().toISOString(),
-        });
-        await loadOfflineQueue(branch.id);
-        setLastReceipt(orderRecord);
-        resetPosCheckoutForm();
-        setStatusMessage(
-          `Mode Offline aktif: Transaksi ${txCode} disimpan ke IndexedDB (Dexie.js). Klik "Sinkronkan Antrean Offline" saat internet pulih.`
-        );
+        await queueToOfflineDb('Mode Offline aktif:');
         return;
       }
 
       if (onSubmitPosTransaction) {
-        const persistedOrder = await onSubmitPosTransaction({
-          branchId: branch.id,
-          posShiftId: activeShift.id,
-          offlineClientTxId: txCode,
-          deliveryMethod: deliveryMode,
-          manualShippingCost: deliveryMode === 'STORE_COURIER' ? shippingCost : undefined,
-          shippingNote: deliveryMode === 'STORE_COURIER' ? resolvedShippingNote : undefined,
-          discountTotal: decCompare(discountTotal, '0.00') > 0 ? discountTotal : undefined,
-          items: cartLines.map((l) => ({
-            variantId: l.variantId,
-            qty: l.qty,
-            tierType: posPriceTier,
-          })),
-          payments: payments.map((p) => ({
-            method: p.method,
-            amount: p.amount,
-            idempotencyKey: p.idempotencyKey,
-          })),
-        });
-        setLastReceipt(persistedOrder);
-        resetPosCheckoutForm();
-        setStatusMessage(
-          `Transaksi POS ${persistedOrder.orderCode} tersimpan (${formatIDR(persistedOrder.grandTotal)})${decCompare(changeSnapshot, '0.00') > 0 ? ` · Kembalian: ${formatIDR(changeSnapshot)}` : ''}.`
-        );
-        return;
+        try {
+          const persistedOrder = await onSubmitPosTransaction({
+            branchId: branch.id,
+            posShiftId: activeShift.id,
+            offlineClientTxId: txCode,
+            customerName: posCustomerName.trim() || undefined,
+            customerWhatsapp: posCustomerWa.trim() || undefined,
+            deliveryMethod: deliveryMode,
+            manualShippingCost: deliveryMode === 'STORE_COURIER' ? shippingCost : undefined,
+            shippingNote: deliveryMode === 'STORE_COURIER' ? resolvedShippingNote : undefined,
+            discountTotal: decCompare(discountTotal, '0.00') > 0 ? discountTotal : undefined,
+            items: cartLines.map((l) => ({
+              variantId: l.variantId,
+              qty: l.qty,
+              tierType: posPriceTier,
+            })),
+            payments: payments.map((p) => ({
+              method: p.method,
+              amount: p.amount,
+              idempotencyKey: p.idempotencyKey,
+            })),
+          });
+          setLastReceipt(persistedOrder);
+          setLastCashChange(changeSnapshot);
+          resetPosCheckoutForm();
+          setStatusMessage(
+            `Transaksi POS ${persistedOrder.orderCode} tersimpan (${formatIDR(persistedOrder.grandTotal)})${decCompare(changeSnapshot, '0.00') > 0 ? ` · Kembalian: ${formatIDR(changeSnapshot)}` : ''}.`
+          );
+          return;
+        } catch (submitErr) {
+          const isNetworkError =
+            submitErr instanceof TypeError ||
+            (typeof navigator !== 'undefined' && !navigator.onLine);
+          if (isNetworkError) {
+            setIsOfflineMode(true);
+            await queueToOfflineDb('Koneksi terputus saat pembayaran:');
+            return;
+          }
+          throw submitErr;
+        }
       }
 
       onCompletePosOrder(orderRecord, activeShift.id);
       setLastReceipt(orderRecord);
+      setLastCashChange(changeSnapshot);
       resetPosCheckoutForm();
       setStatusMessage(
         `Transaksi POS ${txCode} lunas (${formatIDR(grandTotal)}). Stok cabang dipotong & jurnal Double-Entry otomatis diposting.`
@@ -1183,6 +1255,40 @@ export function PosView({
                   </div>
                 )}
 
+                {/* Optional Customer Info (for WA Receipt & Member Tracking) */}
+                <div className="pt-2 border-t border-slate-100">
+                  <button
+                    type="button"
+                    onClick={() => setShowCustomerFields((v) => !v)}
+                    className="inline-flex items-center gap-1.5 text-xs font-medium text-teal-800 hover:text-teal-900"
+                  >
+                    <UserIcon className="w-3.5 h-3.5" />
+                    {showCustomerFields
+                      ? 'Sembunyikan Info Pelanggan'
+                      : posCustomerName || posCustomerWa
+                        ? `Pelanggan: ${posCustomerName || posCustomerWa} (Ubah)`
+                        : '+ Tambah Nama / No. WA Pelanggan (untuk Nota WA)'}
+                  </button>
+                  {showCustomerFields && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-2 bg-slate-50 border border-slate-200 rounded-md p-2.5">
+                      <input
+                        type="text"
+                        value={posCustomerName}
+                        onChange={(e) => setPosCustomerName(e.target.value)}
+                        placeholder="Nama pelanggan (opsional)"
+                        className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                      />
+                      <input
+                        type="text"
+                        value={posCustomerWa}
+                        onChange={(e) => setPosCustomerWa(e.target.value)}
+                        placeholder="No. WA (mis: 0812...)"
+                        className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
+                      />
+                    </div>
+                  )}
+                </div>
+
                 {/* Delivery Option (Ambil di Toko vs Antar / Kurir Toko) */}
                 <div className="pt-2 border-t border-slate-100 space-y-2.5">
                   <div className="text-xs font-medium text-slate-700">Pengiriman POS</div>
@@ -1386,9 +1492,23 @@ export function PosView({
                     <span className="font-mono tabular-nums text-base">{formatIDR(cashChange)}</span>
                   </div>
                 ) : (
-                  <div className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded p-2.5 font-mono tabular-nums">
-                    Tunai: {formatIDR(normalizedCashSplit)} · {secondaryMethod}:{' '}
-                    {formatIDR(nonCashRemainder)}
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded p-2.5 font-mono tabular-nums">
+                    <span>
+                      Tunai: {formatIDR(normalizedCashSplit)} · {secondaryMethod}:{' '}
+                      {formatIDR(nonCashRemainder)}
+                    </span>
+                    {storeSettings.qrisImageUrl &&
+                      secondaryMethod === PaymentMethod.QRIS &&
+                      decCompare(nonCashRemainder, '0.00') > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setQrisModalOpen(true)}
+                          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-sans font-semibold text-teal-900 bg-teal-100 hover:bg-teal-200 rounded"
+                        >
+                          <QrCode className="w-3.5 h-3.5" />
+                          Tampilkan QRIS
+                        </button>
+                      )}
                   </div>
                 )}
 
@@ -1418,11 +1538,11 @@ export function PosView({
                 </h3>
                 <button
                   type="button"
-                  onClick={() => setReceiptModalOpen(true)}
+                  onClick={() => setReceiptModalOrder(lastReceipt)}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-md"
                 >
                   <Printer className="w-3.5 h-3.5" />
-                  Cetak Struk / Nota
+                  Cetak / Kirim WA
                 </button>
               </div>
               <pre className="text-xs font-mono bg-slate-50 border border-slate-200 rounded p-3.5 whitespace-pre-wrap text-slate-800 leading-relaxed">
@@ -1431,6 +1551,7 @@ export function PosView({
      ${lastReceipt.branchName}
 ================================
 No   : ${lastReceipt.orderCode}
+Plg  : ${lastReceipt.customerName}
 Mode : ${lastReceipt.offlineQueued ? 'OFFLINE QUEUED' : 'ONLINE SYNCED'}
 --------------------------------
 ${lastReceipt.items
@@ -1438,6 +1559,10 @@ ${lastReceipt.items
   .join('\n')}
 --------------------------------
 Subtotal : ${formatIDR(lastReceipt.itemsSubtotal)}${
+  decCompare(lastReceipt.discountTotal, '0.00') > 0
+    ? `\nDiskon   : -${formatIDR(lastReceipt.discountTotal)}`
+    : ''
+}${
   decCompare(lastReceipt.taxTotal, '0.00') > 0
     ? `\n${storeSettings.taxName.padEnd(8)} : ${formatIDR(lastReceipt.taxTotal)}`
     : ''
@@ -1451,11 +1576,60 @@ Subtotal : ${formatIDR(lastReceipt.itemsSubtotal)}${
     : ''
 }
 TOTAL    : ${formatIDR(lastReceipt.grandTotal)}
-${lastReceipt.payments.map((p) => `${p.method.padEnd(9)}: ${formatIDR(p.amount)}`).join('\n')}
+${lastReceipt.payments.map((p) => `${p.method.padEnd(9)}: ${formatIDR(p.amount)}`).join('\n')}${
+  decCompare(lastCashChange, '0.00') > 0 ? `\nKEMBALI  : ${formatIDR(lastCashChange)}` : ''
+}
 ================================
    Terima kasih atas kunjungan!
 ================================`}
               </pre>
+            </div>
+          )}
+
+          {/* Riwayat Transaksi Kasir Terbaru (Reprint / WA) */}
+          {recentPosOrders.length > 0 && (
+            <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-1.5">
+                  <History className="w-4 h-4 text-slate-600" />
+                  <h3 className="text-xs font-semibold text-slate-900">
+                    Riwayat Transaksi POS Cabang ({recentPosOrders.length} terakhir)
+                  </h3>
+                </div>
+              </div>
+              <div className="divide-y divide-slate-100 max-h-56 overflow-y-auto">
+                {recentPosOrders.map((ord) => (
+                  <div
+                    key={ord.id}
+                    className="py-2 flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-mono font-semibold text-slate-900 truncate">
+                        {ord.orderCode}
+                      </div>
+                      <div className="text-[11px] text-slate-500 truncate">
+                        {ord.customerName} · {ord.items.reduce((a, b) => a + b.qty, 0)} item ·{' '}
+                        {new Date(ord.createdAt).toLocaleTimeString('id-ID', {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="font-mono font-semibold text-slate-800">
+                        {formatIDR(ord.grandTotal)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setReceiptModalOrder(ord)}
+                        className="px-2 py-1 text-[11px] font-medium text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded whitespace-nowrap"
+                      >
+                        Struk
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
             </div>
           )}
         </div>
@@ -1522,11 +1696,55 @@ ${lastReceipt.payments.map((p) => `${p.method.padEnd(9)}: ${formatIDR(p.amount)}
       />
 
       <OrderReceiptModal
-        order={receiptModalOpen ? lastReceipt : null}
+        order={receiptModalOrder}
         storeSettings={storeSettings}
         defaultFormat="THERMAL_58MM"
-        onClose={() => setReceiptModalOpen(false)}
+        onClose={() => setReceiptModalOrder(null)}
       />
+
+      {/* Fullscreen-friendly Store QRIS Display Modal for Cashier Counter */}
+      {qrisModalOpen && storeSettings.qrisImageUrl && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="pos-qris-title"
+        >
+          <div className="bg-white rounded-2xl max-w-sm w-full p-6 text-center space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h3 id="pos-qris-title" className="text-sm font-bold text-slate-900">
+                Scan QRIS — {storeSettings.storeName}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setQrisModalOpen(false)}
+                aria-label="Tutup QRIS"
+                className="p-1 text-slate-400 hover:text-slate-800"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="bg-teal-50 border border-teal-200 rounded-xl py-2.5 px-3">
+              <div className="text-[11px] text-teal-800">Nominal Pembayaran QRIS</div>
+              <div className="text-xl font-extrabold font-mono text-teal-950 tabular-nums">
+                {formatIDR(nonCashRemainder)}
+              </div>
+            </div>
+            <img
+              src={storeSettings.qrisImageUrl}
+              alt="QRIS Pembayaran Toko"
+              className="w-64 h-64 object-contain mx-auto rounded-lg border border-slate-200 bg-white p-2"
+            />
+            <button
+              type="button"
+              onClick={() => setQrisModalOpen(false)}
+              className="w-full py-2.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg"
+            >
+              Selesai / Kembali ke Kasir
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

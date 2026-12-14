@@ -38,7 +38,7 @@ export const PWAInstallButton: React.FC = () => {
         {showIOSGuide && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
             <div className="w-full max-w-sm rounded-xl bg-white p-6 shadow-xl border border-slate-200">
-              <h3 className="text-base font-semibold text-slate-900">Install NiagaOmni di iPhone / iPad</h3>
+              <h3 className="text-base font-semibold text-slate-900">Install Aplikasi Toko di iPhone / iPad</h3>
               <p className="mt-2 text-sm text-slate-600 leading-relaxed">
                 1. Ketuk tombol <strong>Bagikan (Share)</strong> di Safari.<br />
                 2. Pilih <strong>Tambahkan ke Layar Utama (Add to Home Screen)</strong> agar POS tetap dapat dibuka saat offline.

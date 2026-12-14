@@ -5,8 +5,10 @@ import {
   PaymentMethod,
   PreOrderPaymentOption,
   PriceTierType,
+  SalesChannel,
   ValuationMethod,
 } from '@tokoku/shared/enums';
+import type { PersistentStore } from '../persistentStore';
 import type { StaffAuthStore } from '../staffAuth';
 import type { BusinessService } from './businessService';
 import {
@@ -200,9 +202,12 @@ const inventoryTransferSchema = z.object({
 
 export function createBusinessRouter(
   staffAuth: StaffAuthStore,
-  service: BusinessService
+  service: BusinessService,
+  store?: PersistentStore
 ): express.Router {
   const router = express.Router();
+  const runWrite = <T>(fn: () => T): Promise<T> =>
+    store ? store.runAtomic(fn) : Promise.resolve().then(fn);
 
   // Bootstrap initial data scoped to role / branch / customer identity
   router.get('/bootstrap', optionalStaff(staffAuth), (req, res) => {
@@ -224,22 +229,65 @@ export function createBusinessRouter(
   });
 
   // Store Settings (Tax On/Off + Shipping Rate per KM + Payment Info + Simple Mode)
-  router.put('/settings', requireStaff(staffAuth, ['ADMIN']), (req, res) => {
+  router.put('/settings', requireStaff(staffAuth, ['ADMIN']), async (req, res) => {
     const parsed = settingsSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Pengaturan toko tidak valid.' });
     }
     try {
       const session = (req as StaffAuthenticatedRequest).staffSession!;
-      const storeSettings = service.updateStoreSettings(parsed.data, session);
+      const storeSettings = await runWrite(() => service.updateStoreSettings(parsed.data, session));
       res.json({ storeSettings });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal menyimpan pengaturan.' });
     }
   });
 
+  // Sanitized JSON Backup Export for UMKM Owners (Admin only, excludes password hashes)
+  router.get('/store/backup', requireStaff(staffAuth, ['ADMIN']), (_req, res) => {
+    const backup = service.exportStoreBackup();
+    res.json(backup);
+  });
+
+  // Restore JSON Backup for UMKM Owners (Admin only, preserves staff accounts & password hashes)
+  router.post('/store/restore', requireStaff(staffAuth, ['ADMIN']), async (req, res) => {
+    const restoreSchema = z.object({
+      storeSettings: z.record(z.string(), z.unknown()),
+      branches: z.array(z.record(z.string(), z.unknown())).min(1),
+      variants: z.array(z.record(z.string(), z.unknown())).default([]),
+      stocks: z.array(z.record(z.string(), z.unknown())).default([]),
+      movements: z.array(z.record(z.string(), z.unknown())).optional(),
+      orders: z.array(z.record(z.string(), z.unknown())).optional(),
+      shifts: z.array(z.record(z.string(), z.unknown())).optional(),
+      journals: z.array(z.record(z.string(), z.unknown())).optional(),
+      templates: z.array(z.record(z.string(), z.unknown())).optional(),
+      inquiries: z.array(z.record(z.string(), z.unknown())).optional(),
+      auditLogs: z.array(z.record(z.string(), z.unknown())).optional(),
+    });
+    const parsed = restoreSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: 'Format file backup JSON tidak valid. Pastikan file berasal dari fitur Unduh Backup JSON.',
+      });
+    }
+    try {
+      const session = (req as StaffAuthenticatedRequest).staffSession!;
+      const result = await runWrite(() =>
+        service.restoreStoreBackup(
+          parsed.data as unknown as Parameters<BusinessService['restoreStoreBackup']>[0],
+          session
+        )
+      );
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal memulihkan backup data toko.',
+      });
+    }
+  });
+
   // One-Click Clean Start for UMKM: wipes demo coffee seed data and initializes the owner's store + first branch
-  router.post('/store/reset-demo', requireStaff(staffAuth, ['ADMIN']), (req, res) => {
+  router.post('/store/reset-demo', requireStaff(staffAuth, ['ADMIN']), async (req, res) => {
     const resetSchema = z.object({
       storeName: z.string().min(2).max(80),
       branchName: z.string().min(2).max(100),
@@ -257,7 +305,7 @@ export function createBusinessRouter(
     }
     try {
       const session = (req as StaffAuthenticatedRequest).staffSession!;
-      const result = service.resetDemoToCleanStore(parsed.data, session);
+      const result = await runWrite(() => service.resetDemoToCleanStore(parsed.data, session));
       res.json(result);
     } catch (err) {
       res.status(400).json({
@@ -266,8 +314,44 @@ export function createBusinessRouter(
     }
   });
 
+  // Bulk CSV Product Import (Admin only)
+  router.post('/products/bulk-import', requireStaff(staffAuth, ['ADMIN']), async (req, res) => {
+    const rowSchema = z.object({
+      sku: z.string().max(64).optional(),
+      productName: z.string().min(2).max(120),
+      variantName: z.string().max(80).optional(),
+      category: z.string().max(64).optional(),
+      basePrice: decimalStrSchema,
+      memberPrice: decimalStrSchema.optional(),
+      wholesalePrice: decimalStrSchema.optional(),
+      wholesaleMinQty: z.number().int().min(1).max(10000).optional(),
+      defaultCostPrice: decimalStrSchema.default('0.00'),
+      weightGrams: z.number().int().min(1).max(1000000).optional(),
+      factoryBarcode: z.string().max(64).optional(),
+      initialStock: z.number().int().min(0).max(100000).optional(),
+    });
+    const bulkSchema = z.object({
+      products: z.array(rowSchema).min(1).max(300),
+    });
+    const parsed = bulkSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'Format data impor CSV tidak valid.',
+      });
+    }
+    try {
+      const session = (req as StaffAuthenticatedRequest).staffSession!;
+      const result = await runWrite(() => service.bulkImportProducts(parsed.data.products, session));
+      res.status(201).json(result);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Gagal mengimpor produk massal.',
+      });
+    }
+  });
+
   // Product / Variant CRUD
-  router.post('/products', requireStaff(staffAuth, ['ADMIN']), (req, res) => {
+  router.post('/products', requireStaff(staffAuth, ['ADMIN']), async (req, res) => {
     const parsed = productCreateSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Data produk tidak valid.' });
@@ -275,38 +359,40 @@ export function createBusinessRouter(
     try {
       const session = (req as StaffAuthenticatedRequest).staffSession!;
       const d = parsed.data;
-      const result = service.createProductVariant(
-        {
-          sku: d.sku,
-          barcode: d.barcode,
-          factoryBarcode: d.factoryBarcode,
-          barcodeSource: d.barcodeSource,
-          imageUrl: d.imageUrl,
-          isActive: d.isActive ?? true,
-          productName: d.productName,
-          category: d.category,
-          variantName: d.variantName,
-          accentHex: d.accentHex ?? '#0F766E',
-          basePrice: d.basePrice,
-          memberPrice: d.memberPrice ?? d.basePrice,
-          wholesalePrice: d.wholesalePrice ?? d.basePrice,
-          wholesaleMinQty: d.wholesaleMinQty ?? 5,
-          defaultCostPrice: d.defaultCostPrice,
-          weightGrams: d.weightGrams ?? 500,
-          lengthCm: d.lengthCm ?? 15,
-          widthCm: d.widthCm ?? 15,
-          heightCm: d.heightCm ?? 15,
-          isPreorder: d.isPreorder,
-          preorderBatchCode: d.preorderBatchCode,
-          preorderMaxQuota: d.preorderMaxQuota,
-          preorderReservedQty: d.preorderReservedQty,
-          preorderMinDpPercent: d.preorderMinDpPercent,
-          poPaymentPolicy: d.poPaymentPolicy,
-          preorderClosesAt: d.preorderClosesAt,
-          preorderEstShipDate: d.preorderEstShipDate,
-          initialStockByBranch: d.initialStockByBranch,
-        },
-        session
+      const result = await runWrite(() =>
+        service.createProductVariant(
+          {
+            sku: d.sku,
+            barcode: d.barcode,
+            factoryBarcode: d.factoryBarcode,
+            barcodeSource: d.barcodeSource,
+            imageUrl: d.imageUrl,
+            isActive: d.isActive ?? true,
+            productName: d.productName,
+            category: d.category,
+            variantName: d.variantName,
+            accentHex: d.accentHex ?? '#0F766E',
+            basePrice: d.basePrice,
+            memberPrice: d.memberPrice ?? d.basePrice,
+            wholesalePrice: d.wholesalePrice ?? d.basePrice,
+            wholesaleMinQty: d.wholesaleMinQty ?? 5,
+            defaultCostPrice: d.defaultCostPrice,
+            weightGrams: d.weightGrams ?? 500,
+            lengthCm: d.lengthCm ?? 15,
+            widthCm: d.widthCm ?? 15,
+            heightCm: d.heightCm ?? 15,
+            isPreorder: d.isPreorder,
+            preorderBatchCode: d.preorderBatchCode,
+            preorderMaxQuota: d.preorderMaxQuota,
+            preorderReservedQty: d.preorderReservedQty,
+            preorderMinDpPercent: d.preorderMinDpPercent,
+            poPaymentPolicy: d.poPaymentPolicy,
+            preorderClosesAt: d.preorderClosesAt,
+            preorderEstShipDate: d.preorderEstShipDate,
+            initialStockByBranch: d.initialStockByBranch,
+          },
+          session
+        )
       );
       res.status(201).json(result);
     } catch (err) {
@@ -314,42 +400,48 @@ export function createBusinessRouter(
     }
   });
 
-  router.patch('/products/:id', requireStaff(staffAuth, ['ADMIN']), (req, res) => {
+  router.patch('/products/:id', requireStaff(staffAuth, ['ADMIN']), async (req, res) => {
     const parsed = productPatchSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Pembaruan produk tidak valid.' });
     }
     try {
       const session = (req as StaffAuthenticatedRequest).staffSession!;
-      const variant = service.updateProductVariant(String(req.params.id), parsed.data, session);
+      const variant = await runWrite(() =>
+        service.updateProductVariant(String(req.params.id), parsed.data, session)
+      );
       res.json({ variant });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal memperbarui produk.' });
     }
   });
 
-  router.delete('/products/:id', requireStaff(staffAuth, ['ADMIN']), (req, res) => {
+  router.delete('/products/:id', requireStaff(staffAuth, ['ADMIN']), async (req, res) => {
     try {
       const session = (req as StaffAuthenticatedRequest).staffSession!;
-      const variant = service.deactivateProductVariant(String(req.params.id), session);
+      const variant = await runWrite(() =>
+        service.deactivateProductVariant(String(req.params.id), session)
+      );
       res.json({ variant });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal menonaktifkan produk.' });
     }
   });
 
-  // Barcode update allowed for Admin, Kasir, and Restocker
+  // Barcode update allowed for Admin and Kasir
   router.patch(
     '/products/:id/barcode',
     requireStaff(staffAuth, ['ADMIN', 'KASIR']),
-    (req, res) => {
+    async (req, res) => {
       const parsed = barcodePatchSchema.safeParse(req.body);
       if (!parsed.success) {
         return res.status(400).json({ error: 'Data barcode tidak valid.' });
       }
       try {
         const session = (req as StaffAuthenticatedRequest).staffSession!;
-        const variant = service.updateProductVariant(String(req.params.id), parsed.data, session);
+        const variant = await runWrite(() =>
+          service.updateProductVariant(String(req.params.id), parsed.data, session)
+        );
         res.json({ variant });
       } catch (err) {
         res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal menyimpan barcode.' });
@@ -358,64 +450,113 @@ export function createBusinessRouter(
   );
 
   // Branch CRUD
-  router.post('/branches', requireStaff(staffAuth, ['ADMIN']), (req, res) => {
+  router.post('/branches', requireStaff(staffAuth, ['ADMIN']), async (req, res) => {
     const parsed = branchCreateSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Data cabang tidak valid.' });
     }
     try {
       const session = (req as StaffAuthenticatedRequest).staffSession!;
-      const result = service.createBranch(parsed.data, session);
+      const result = await runWrite(() => service.createBranch(parsed.data, session));
       res.status(201).json(result);
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal membuat cabang.' });
     }
   });
 
-  router.patch('/branches/:id', requireStaff(staffAuth, ['ADMIN']), (req, res) => {
+  router.patch('/branches/:id', requireStaff(staffAuth, ['ADMIN']), async (req, res) => {
     const parsed = branchPatchSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ error: 'Pembaruan cabang tidak valid.' });
     }
     try {
       const session = (req as StaffAuthenticatedRequest).staffSession!;
-      const branch = service.updateBranch(String(req.params.id), parsed.data, session);
+      const branch = await runWrite(() =>
+        service.updateBranch(String(req.params.id), parsed.data, session)
+      );
       res.json({ branch });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal memperbarui cabang.' });
     }
   });
 
-  // Storefront Checkout (Server-Validated)
-  router.post('/orders/checkout', (req, res) => {
+  // Storefront Checkout (Server-Validated + ACID Row-Locked)
+  router.post('/orders/checkout', async (req, res) => {
     const parsed = checkoutSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({
         error: parsed.error.issues[0]?.message || 'Data checkout tidak valid.',
       });
     }
-      try {
-        const result = service.checkoutOrder({
+    try {
+      const result = await runWrite(() =>
+        service.checkoutOrder({
           ...parsed.data,
           customerEmail: parsed.data.customerEmail || undefined,
+        })
+      );
+      res.status(result.duplicate ? 200 : 201).json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Checkout gagal diproses.' });
+    }
+  });
+
+  // Staff Manual Order Entry (WhatsApp / DM Instagram / Telepon)
+  router.post(
+    '/orders/manual',
+    requireStaff(staffAuth, ['ADMIN', 'KASIR']),
+    async (req, res) => {
+      const manualSchema = checkoutSchema.extend({
+        channel: z.nativeEnum(SalesChannel).default(SalesChannel.WHATSAPP),
+        discountTotal: decimalStrSchema.optional(),
+        markPaidImmediately: z.boolean().optional(),
+      });
+      const parsed = manualSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({
+          error: parsed.error.issues[0]?.message || 'Data pesanan manual tidak valid.',
         });
+      }
+      try {
+        const session = (req as StaffAuthenticatedRequest).staffSession!;
+        const result = await runWrite(() =>
+          service.checkoutOrder(
+            {
+              ...parsed.data,
+              customerEmail: parsed.data.customerEmail || undefined,
+            },
+            session
+          )
+        );
         res.status(result.duplicate ? 200 : 201).json(result);
       } catch (err) {
-        res.status(400).json({ error: err instanceof Error ? err.message : 'Checkout gagal diproses.' });
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Gagal membuat pesanan manual.',
+        });
       }
-    });
+    }
+  );
 
   router.patch(
     '/orders/:id/status',
     requireStaff(staffAuth, ['ADMIN', 'KASIR']),
-    (req, res) => {
+    async (req, res) => {
       const nextStatus = req.body?.status as OrderStatus;
       if (!Object.values(OrderStatus).includes(nextStatus)) {
         return res.status(400).json({ error: 'Status pesanan tidak valid.' });
       }
+      const courierName =
+        typeof req.body?.courierName === 'string' ? req.body.courierName.slice(0, 80) : undefined;
+      const awbNumber =
+        typeof req.body?.awbNumber === 'string' ? req.body.awbNumber.slice(0, 64) : undefined;
       try {
         const session = (req as StaffAuthenticatedRequest).staffSession!;
-        const result = service.advanceOrderStatus(String(req.params.id), nextStatus, session);
+        const result = await runWrite(() =>
+          service.advanceOrderStatus(String(req.params.id), nextStatus, session, {
+            courierName,
+            awbNumber,
+          })
+        );
         res.json(result);
       } catch (err) {
         res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal memperbarui status.' });
@@ -426,7 +567,7 @@ export function createBusinessRouter(
   router.post(
     '/orders/:id/confirm-payment',
     requireStaff(staffAuth, ['ADMIN', 'KASIR']),
-    (req, res) => {
+    async (req, res) => {
       const schema = z.object({
         paymentMethod: z.nativeEnum(PaymentMethod).default(PaymentMethod.CASH),
         amount: decimalStrSchema.optional(),
@@ -438,7 +579,9 @@ export function createBusinessRouter(
       }
       try {
         const session = (req as StaffAuthenticatedRequest).staffSession!;
-        const result = service.confirmOrderPayment(String(req.params.id), parsed.data, session);
+        const result = await runWrite(() =>
+          service.confirmOrderPayment(String(req.params.id), parsed.data, session)
+        );
         res.json(result);
       } catch (err) {
         res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal mengonfirmasi pembayaran.' });
@@ -449,7 +592,7 @@ export function createBusinessRouter(
   router.post(
     '/orders/:id/cancel',
     requireStaff(staffAuth, ['ADMIN']),
-    (req, res) => {
+    async (req, res) => {
       const schema = z.object({
         reason: z.string().max(240).optional(),
         restockItems: z.boolean().optional(),
@@ -460,7 +603,9 @@ export function createBusinessRouter(
       }
       try {
         const session = (req as StaffAuthenticatedRequest).staffSession!;
-        const result = service.cancelOrRefundOrder(String(req.params.id), parsed.data, session);
+        const result = await runWrite(() =>
+          service.cancelOrRefundOrder(String(req.params.id), parsed.data, session)
+        );
         res.json(result);
       } catch (err) {
         res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal membatalkan/meretur pesanan.' });
@@ -471,7 +616,7 @@ export function createBusinessRouter(
   router.patch(
     '/orders/:id/shipping',
     requireStaff(staffAuth, ['ADMIN', 'KASIR']),
-    (req, res) => {
+    async (req, res) => {
       const schema = z.object({
         shippingCost: decimalStrSchema,
         shippingNote: z.string().max(160).default(''),
@@ -483,7 +628,9 @@ export function createBusinessRouter(
       }
       try {
         const session = (req as StaffAuthenticatedRequest).staffSession!;
-        const order = service.updateOrderShipping(String(req.params.id), parsed.data, session);
+        const order = await runWrite(() =>
+          service.updateOrderShipping(String(req.params.id), parsed.data, session)
+        );
         res.json({ order });
       } catch (err) {
         res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal memperbarui ongkir.' });
@@ -495,7 +642,7 @@ export function createBusinessRouter(
   router.post(
     '/pos/transactions',
     requireStaff(staffAuth, ['ADMIN', 'KASIR']),
-    (req, res) => {
+    async (req, res) => {
       const parsed = posTransactionSchema.safeParse(req.body);
       if (!parsed.success) {
         return res.status(400).json({
@@ -504,7 +651,7 @@ export function createBusinessRouter(
       }
       try {
         const session = (req as StaffAuthenticatedRequest).staffSession!;
-        const result = service.recordPosTransaction(parsed.data, session);
+        const result = await runWrite(() => service.recordPosTransaction(parsed.data, session));
         res.status(result.duplicate ? 200 : 201).json(result);
       } catch (err) {
         res.status(400).json({ error: err instanceof Error ? err.message : 'Transaksi kasir gagal.' });
@@ -515,7 +662,7 @@ export function createBusinessRouter(
   router.post(
     '/pos/transactions/sync',
     requireStaff(staffAuth, ['ADMIN', 'KASIR']),
-    (req, res) => {
+    async (req, res) => {
       const batchSchema = z.object({
         transactions: z.array(posTransactionSchema).min(1).max(200),
       });
@@ -524,7 +671,9 @@ export function createBusinessRouter(
         return res.status(400).json({ error: 'Payload antrean sinkronisasi offline tidak valid.' });
       }
       const session = (req as StaffAuthenticatedRequest).staffSession!;
-      const result = service.syncOfflinePosTransactions(parsed.data.transactions, session);
+      const result = await runWrite(() =>
+        service.syncOfflinePosTransactions(parsed.data.transactions, session)
+      );
       res.json(result);
     }
   );
@@ -532,7 +681,7 @@ export function createBusinessRouter(
   router.post(
     '/pos/shifts/open',
     requireStaff(staffAuth, ['ADMIN', 'KASIR']),
-    (req, res) => {
+    async (req, res) => {
       const schema = z.object({
         branchId: z.string().min(1).max(64),
         cashierName: z.string().min(1).max(80),
@@ -544,7 +693,7 @@ export function createBusinessRouter(
       }
       try {
         const session = (req as StaffAuthenticatedRequest).staffSession!;
-        const shift = service.openPosShift(parsed.data, session);
+        const shift = await runWrite(() => service.openPosShift(parsed.data, session));
         res.status(201).json({ shift });
       } catch (err) {
         res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal membuka shift.' });
@@ -555,7 +704,7 @@ export function createBusinessRouter(
   router.post(
     '/pos/shifts/:id/close',
     requireStaff(staffAuth, ['ADMIN', 'KASIR']),
-    (req, res) => {
+    async (req, res) => {
       const schema = z.object({ actualClosingCash: decimalStrSchema });
       const parsed = schema.safeParse(req.body);
       if (!parsed.success) {
@@ -563,10 +712,12 @@ export function createBusinessRouter(
       }
       try {
         const session = (req as StaffAuthenticatedRequest).staffSession!;
-        const shift = service.closePosShift(
-          String(req.params.id),
-          parsed.data.actualClosingCash,
-          session
+        const shift = await runWrite(() =>
+          service.closePosShift(
+            String(req.params.id),
+            parsed.data.actualClosingCash,
+            session
+          )
         );
         res.json({ shift });
       } catch (err) {
@@ -575,26 +726,56 @@ export function createBusinessRouter(
     }
   );
 
-  // Inventory Adjustment & Transfer
+  // Inventory Adjustment, Metadata & Transfer
+  router.patch(
+    '/inventory/stock-meta',
+    requireStaff(staffAuth, ['ADMIN']),
+    async (req, res) => {
+      const schema = z.object({
+        branchId: z.string().min(1).max(64),
+        variantId: z.string().min(1).max(64),
+        reorderPoint: z.number().int().min(0).max(100000).optional(),
+        binLocation: z.string().min(1).max(32).optional(),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({
+          error: parsed.error.issues[0]?.message || 'Data batas stok/rak tidak valid.',
+        });
+      }
+      try {
+        const session = (req as StaffAuthenticatedRequest).staffSession!;
+        const stock = await runWrite(() => service.updateBranchStockMeta(parsed.data, session));
+        res.json({ stock });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Gagal memperbarui aturan stok.',
+        });
+      }
+    }
+  );
+
   router.post(
     '/inventory/adjust',
     requireStaff(staffAuth, ['ADMIN']),
-    (req, res) => {
+    async (req, res) => {
       const parsed = inventoryAdjustSchema.safeParse(req.body);
       if (!parsed.success) {
         return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Data penyesuaian stok tidak valid.' });
       }
       try {
         const session = (req as StaffAuthenticatedRequest).staffSession!;
-        const result = service.adjustInventory(
-          {
-            branchId: parsed.data.branchId,
-            variantId: parsed.data.variantId,
-            qtyDelta: parsed.data.qtyDelta,
-            unitCost: parsed.data.unitCost ?? '0.00',
-            notes: parsed.data.notes,
-          },
-          session
+        const result = await runWrite(() =>
+          service.adjustInventory(
+            {
+              branchId: parsed.data.branchId,
+              variantId: parsed.data.variantId,
+              qtyDelta: parsed.data.qtyDelta,
+              unitCost: parsed.data.unitCost ?? '0.00',
+              notes: parsed.data.notes,
+            },
+            session
+          )
         );
         res.status(201).json(result);
       } catch (err) {
@@ -606,14 +787,14 @@ export function createBusinessRouter(
   router.post(
     '/inventory/transfer',
     requireStaff(staffAuth, ['ADMIN']),
-    (req, res) => {
+    async (req, res) => {
       const parsed = inventoryTransferSchema.safeParse(req.body);
       if (!parsed.success) {
         return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Data transfer stok tidak valid.' });
       }
       try {
         const session = (req as StaffAuthenticatedRequest).staffSession!;
-        const result = service.transferInventory(parsed.data, session);
+        const result = await runWrite(() => service.transferInventory(parsed.data, session));
         res.status(201).json(result);
       } catch (err) {
         res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal mentransfer stok.' });
@@ -625,7 +806,7 @@ export function createBusinessRouter(
   router.post(
     '/accounting/expenses',
     requireStaff(staffAuth, ['ADMIN']),
-    (req, res) => {
+    async (req, res) => {
       const schema = z.object({
         branchId: z.string().min(1).max(64),
         category: z.string().min(2).max(48),
@@ -641,7 +822,7 @@ export function createBusinessRouter(
       }
       try {
         const session = (req as StaffAuthenticatedRequest).staffSession!;
-        const result = service.recordOperatingExpense(parsed.data, session);
+        const result = await runWrite(() => service.recordOperatingExpense(parsed.data, session));
         res.status(201).json(result);
       } catch (err) {
         res.status(400).json({
@@ -654,10 +835,12 @@ export function createBusinessRouter(
   router.post(
     '/accounting/journals/:id/reverse',
     requireStaff(staffAuth, ['ADMIN']),
-    (req, res) => {
+    async (req, res) => {
       try {
         const session = (req as StaffAuthenticatedRequest).staffSession!;
-        const result = service.reverseJournal(String(req.params.id), session);
+        const result = await runWrite(() =>
+          service.reverseJournal(String(req.params.id), session)
+        );
         res.status(201).json(result);
       } catch (err) {
         res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal membuat jurnal balik.' });
@@ -666,7 +849,7 @@ export function createBusinessRouter(
   );
 
   // WhatsApp Templates & Stock Inquiries
-  router.put('/templates/:id', requireStaff(staffAuth, ['ADMIN']), (req, res) => {
+  router.put('/templates/:id', requireStaff(staffAuth, ['ADMIN']), async (req, res) => {
     const schema = z.object({
       name: z.string().min(1).max(100).optional(),
       bodyTemplate: z.string().min(1).max(2000).optional(),
@@ -678,7 +861,9 @@ export function createBusinessRouter(
     }
     try {
       const session = (req as StaffAuthenticatedRequest).staffSession!;
-      const template = service.updateTemplate(String(req.params.id), parsed.data, session);
+      const template = await runWrite(() =>
+        service.updateTemplate(String(req.params.id), parsed.data, session)
+      );
       res.json({ template });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal menyimpan template.' });
@@ -688,7 +873,7 @@ export function createBusinessRouter(
   router.post(
     '/inquiries',
     requireStaff(staffAuth, ['ADMIN', 'KASIR', 'RESTOCKER']),
-    (req, res) => {
+    async (req, res) => {
       const schema = z.object({
         branchId: z.string().min(1).max(64),
         sku: z.string().min(1).max(64),
@@ -703,16 +888,18 @@ export function createBusinessRouter(
       const session = (req as StaffAuthenticatedRequest).staffSession!;
       const initialSenderType: 'ADMIN_KASIR' | 'RESTOCKER' =
         session.role === 'RESTOCKER' ? 'RESTOCKER' : 'ADMIN_KASIR';
-      const inquiry = service.createInquiry({
-        branchId: parsed.data.branchId,
-        sku: parsed.data.sku,
-        productName: parsed.data.productName,
-        buyerName:
-          parsed.data.buyerName?.trim() ||
-          `${session.fullName} (${session.role === 'RESTOCKER' ? 'Restocker' : 'Admin / Kasir'})`,
-        initialMessage: parsed.data.initialMessage,
-        senderType: initialSenderType,
-      });
+      const inquiry = await runWrite(() =>
+        service.createInquiry({
+          branchId: parsed.data.branchId,
+          sku: parsed.data.sku,
+          productName: parsed.data.productName,
+          buyerName:
+            parsed.data.buyerName?.trim() ||
+            `${session.fullName} (${session.role === 'RESTOCKER' ? 'Restocker' : 'Admin / Kasir'})`,
+          initialMessage: parsed.data.initialMessage,
+          senderType: initialSenderType,
+        })
+      );
       res.status(201).json({ inquiry });
     }
   );
@@ -720,7 +907,7 @@ export function createBusinessRouter(
   router.post(
     '/inquiries/:id/messages',
     requireStaff(staffAuth, ['ADMIN', 'KASIR', 'RESTOCKER']),
-    (req, res) => {
+    async (req, res) => {
       const schema = z.object({
         senderType: z.enum(['ADMIN_KASIR', 'RESTOCKER']),
         body: z.string().min(1).max(600),
@@ -737,11 +924,13 @@ export function createBusinessRouter(
           effectiveSenderType === 'RESTOCKER'
             ? `${session.fullName} (Restocker)`
             : `${session.fullName} (Admin / Kasir)`;
-        const inquiry = service.appendInquiryMessage(String(req.params.id), {
-          senderType: effectiveSenderType,
-          body: parsed.data.body,
-          senderLabel,
-        });
+        const inquiry = await runWrite(() =>
+          service.appendInquiryMessage(String(req.params.id), {
+            senderType: effectiveSenderType,
+            body: parsed.data.body,
+            senderLabel,
+          })
+        );
         res.json({ inquiry });
       } catch (err) {
         res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal mengirim pesan.' });

@@ -1,11 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { OrderStatus, OrderType, SalesChannel } from '../enums';
+import { OrderStatus, OrderType, PaymentMethod, SalesChannel } from '../enums';
 import type { BranchItem, OrderItemRecord } from '../types/omnichannel';
 import {
   buildOrdersExportCsv,
   computeBranchComparison,
   computeConsolidatedMetrics,
+  computeDailySalesTrend,
+  computePaymentMethodBreakdown,
+  computeProductProfitability,
 } from './analyticsMetrics';
 
 function makeOrder(overrides: Partial<OrderItemRecord>): OrderItemRecord {
@@ -180,5 +183,75 @@ test('computeConsolidatedMetrics splits mixed Ready-Stock + Pre-Order items accu
 
   const csv = buildOrdersExportCsv([mixedOrder]);
   assert.ok(csv.includes('"\'=CMD|""/C calc""!A0"'));
+  assert.ok(csv.includes('Discount'));
+});
+
+test('computeConsolidatedMetrics subtracts discounts and daily trend, payment breakdown, and product profitability work accurately', () => {
+  const discountedOrder = makeOrder({
+    id: 'ord-disc',
+    orderCode: 'POS-DISC-1',
+    channel: SalesChannel.POS,
+    itemsSubtotal: '200000.00',
+    discountTotal: '50000.00',
+    grandTotal: '150000.00',
+    paidAmount: '150000.00',
+    remainingBalance: '0.00',
+    gatewayAdminFee: '350.00',
+    totalCogs: '90000.00',
+    createdAt: '2026-12-14T10:00:00.000Z',
+    items: [
+      {
+        variantId: 'v-snack',
+        sku: 'SNK-1',
+        productName: 'Keripik Balado',
+        variantName: '250g',
+        binLocation: 'R01',
+        isPreorder: false,
+        qty: 4,
+        unitPrice: '50000.00',
+        lineSubtotal: '200000.00',
+        unitCogs: '22500.00',
+        lineCogs: '90000.00',
+        weightGramsTotal: 1000,
+      },
+    ],
+    payments: [
+      {
+        method: PaymentMethod.CASH,
+        amount: '120000.00', // Customer gave 120k cash for 100k cash portion + 20k change
+        gatewayFee: '0.00',
+        idempotencyKey: 'p-cash',
+      },
+      {
+        method: PaymentMethod.QRIS,
+        amount: '50000.00',
+        gatewayFee: '350.00',
+        idempotencyKey: 'p-qris',
+      },
+    ],
+  });
+
+  const m = computeConsolidatedMetrics([discountedOrder]);
+  assert.equal(m.recognizedRevenue, '150000.00');
+  assert.equal(m.totalDiscount, '50000.00');
+  assert.equal(m.grossMargin, '59650.00'); // 150,000 - 90,000 - 350
+
+  const trend = computeDailySalesTrend([discountedOrder]);
+  assert.equal(trend.length, 1);
+  assert.equal(trend[0].Omzet, 150000);
+  assert.equal(trend[0].UntungKotor, 60000);
+
+  const payments = computePaymentMethodBreakdown([discountedOrder]);
+  const cashRow = payments.find((p) => p.method === PaymentMethod.CASH);
+  const qrisRow = payments.find((p) => p.method === PaymentMethod.QRIS);
+  assert.equal(qrisRow?.amount, '50000.00');
+  assert.equal(cashRow?.amount, '100000.00'); // Change excluded!
+
+  const prof = computeProductProfitability([discountedOrder], [], new Map([['v-snack', 12]]));
+  assert.equal(prof.length, 1);
+  assert.equal(prof[0].qtySold, 4);
+  assert.equal(prof[0].grossProfit, '110000.00');
+  assert.equal(prof[0].marginPercent, 55);
+  assert.equal(prof[0].currentStock, 12);
 });
 

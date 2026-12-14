@@ -6,6 +6,7 @@ import {
   type StaffAuthStore,
   type StaffPortalRole,
 } from '../staffAuth';
+import type { PersistentStore } from '../persistentStore';
 import type { SlidingWindowRateLimiter } from '../rateLimiter';
 import {
   extractBearerToken,
@@ -43,15 +44,18 @@ function getClientIp(req: express.Request): string {
 export function createStaffRouter(
   staffAuth: StaffAuthStore,
   loginRateLimiter: SlidingWindowRateLimiter,
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  store?: PersistentStore
 ): express.Router {
   const router = express.Router();
+  const runWrite = <T>(fn: () => T): Promise<T> =>
+    store ? store.runAtomic(fn) : Promise.resolve().then(fn);
 
   router.get('/status', (_req, res) => {
     res.json(staffAuth.getPublicStatus());
   });
 
-  router.post('/setup', (req, res) => {
+  router.post('/setup', async (req, res) => {
     const isProduction = env.VERCEL === '1' || env.NODE_ENV === 'production';
     const configuredSetupToken = env.STAFF_SETUP_TOKEN?.trim() || '';
     const providedSetupToken = String(req.headers['x-setup-token'] ?? '').trim();
@@ -71,27 +75,29 @@ export function createStaffRouter(
 
     try {
       const body = req.body ?? {};
-      const result = staffAuth.setupInitialStaff({
-        adminUsername: String(body.adminUsername ?? ''),
-        adminPassword: String(body.adminPassword ?? ''),
-        adminFullName: typeof body.adminFullName === 'string' ? body.adminFullName : undefined,
-        adminWhatsapp: typeof body.adminWhatsapp === 'string' ? body.adminWhatsapp : undefined,
-        kasirUsername: typeof body.kasirUsername === 'string' ? body.kasirUsername : undefined,
-        kasirPassword: typeof body.kasirPassword === 'string' ? body.kasirPassword : undefined,
-        kasirFullName: typeof body.kasirFullName === 'string' ? body.kasirFullName : undefined,
-        kasirBranchId: typeof body.kasirBranchId === 'string' ? body.kasirBranchId : undefined,
-        kasirWhatsapp: typeof body.kasirWhatsapp === 'string' ? body.kasirWhatsapp : undefined,
-        restockerUsername:
-          typeof body.restockerUsername === 'string' ? body.restockerUsername : undefined,
-        restockerPassword:
-          typeof body.restockerPassword === 'string' ? body.restockerPassword : undefined,
-        restockerFullName:
-          typeof body.restockerFullName === 'string' ? body.restockerFullName : undefined,
-        restockerBranchId:
-          typeof body.restockerBranchId === 'string' ? body.restockerBranchId : undefined,
-        restockerWhatsapp:
-          typeof body.restockerWhatsapp === 'string' ? body.restockerWhatsapp : undefined,
-      });
+      const result = await runWrite(() =>
+        staffAuth.setupInitialStaff({
+          adminUsername: String(body.adminUsername ?? ''),
+          adminPassword: String(body.adminPassword ?? ''),
+          adminFullName: typeof body.adminFullName === 'string' ? body.adminFullName : undefined,
+          adminWhatsapp: typeof body.adminWhatsapp === 'string' ? body.adminWhatsapp : undefined,
+          kasirUsername: typeof body.kasirUsername === 'string' ? body.kasirUsername : undefined,
+          kasirPassword: typeof body.kasirPassword === 'string' ? body.kasirPassword : undefined,
+          kasirFullName: typeof body.kasirFullName === 'string' ? body.kasirFullName : undefined,
+          kasirBranchId: typeof body.kasirBranchId === 'string' ? body.kasirBranchId : undefined,
+          kasirWhatsapp: typeof body.kasirWhatsapp === 'string' ? body.kasirWhatsapp : undefined,
+          restockerUsername:
+            typeof body.restockerUsername === 'string' ? body.restockerUsername : undefined,
+          restockerPassword:
+            typeof body.restockerPassword === 'string' ? body.restockerPassword : undefined,
+          restockerFullName:
+            typeof body.restockerFullName === 'string' ? body.restockerFullName : undefined,
+          restockerBranchId:
+            typeof body.restockerBranchId === 'string' ? body.restockerBranchId : undefined,
+          restockerWhatsapp:
+            typeof body.restockerWhatsapp === 'string' ? body.restockerWhatsapp : undefined,
+        })
+      );
 
       const session = staffAuth.authenticate(
         String(body.adminUsername ?? ''),
@@ -175,9 +181,9 @@ export function createStaffRouter(
     });
   });
 
-  router.post('/logout', (req, res) => {
+  router.post('/logout', async (req, res) => {
     const token = extractBearerToken(req);
-    staffAuth.revokeToken(token);
+    await runWrite(() => staffAuth.revokeToken(token));
     res.json({ ok: true });
   });
 
@@ -185,7 +191,7 @@ export function createStaffRouter(
     res.json({ accounts: staffAuth.listPublicAccounts() });
   });
 
-  router.post('/accounts', requireStaff(staffAuth, ['ADMIN']), (req, res) => {
+  router.post('/accounts', requireStaff(staffAuth, ['ADMIN']), async (req, res) => {
     const parsed = createAccountSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({
@@ -194,14 +200,16 @@ export function createStaffRouter(
     }
     try {
       const role: StaffPortalRole = parsed.data.role;
-      const created = staffAuth.createStaffAccount({
-        username: parsed.data.username,
-        password: parsed.data.password,
-        fullName: parsed.data.fullName,
-        role,
-        branchId: parsed.data.branchId || '',
-        whatsappNumber: parsed.data.whatsappNumber,
-      });
+      const created = await runWrite(() =>
+        staffAuth.createStaffAccount({
+          username: parsed.data.username,
+          password: parsed.data.password,
+          fullName: parsed.data.fullName,
+          role,
+          branchId: parsed.data.branchId || '',
+          whatsappNumber: parsed.data.whatsappNumber,
+        })
+      );
       res.status(201).json({ account: created });
     } catch (err) {
       res.status(400).json({
@@ -210,13 +218,15 @@ export function createStaffRouter(
     }
   });
 
-  router.patch('/accounts/:id', requireStaff(staffAuth, ['ADMIN']), (req, res) => {
+  router.patch('/accounts/:id', requireStaff(staffAuth, ['ADMIN']), async (req, res) => {
     const parsed = updateAccountSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ error: 'Data pembaruan akun staf tidak valid.' });
     }
     try {
-      const updated = staffAuth.updateStaffAccount(String(req.params.id), parsed.data);
+      const updated = await runWrite(() =>
+        staffAuth.updateStaffAccount(String(req.params.id), parsed.data)
+      );
       res.json({ account: updated });
     } catch (err) {
       res.status(400).json({

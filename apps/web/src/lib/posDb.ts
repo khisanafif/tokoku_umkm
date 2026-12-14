@@ -4,11 +4,13 @@
  */
 import Dexie, { type Table } from 'dexie';
 import type { OrderItemRecord } from '@tokoku/shared/types';
+import type { PriceTierType } from '@tokoku/shared/enums';
 
 export interface OfflinePosQueueRecord {
   localId?: number;
   offlineClientTxId: string;
   branchId: string;
+  priceTier?: PriceTierType;
   payload: OrderItemRecord;
   synced: number; // 0 = pending, 1 = synced
   queuedAt: string;

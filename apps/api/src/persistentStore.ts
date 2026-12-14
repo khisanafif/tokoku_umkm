@@ -125,6 +125,7 @@ export class PersistentStore {
   private readonly pgDriver: PostgresStoreDriver<PersistedDatabaseState> | null;
   private state: PersistedDatabaseState;
   private pendingPgFlush: Promise<void> | null = null;
+  private activeLockedPgDraft: PersistedDatabaseState | null = null;
 
   constructor(customFilePath?: string, env: NodeJS.ProcessEnv = process.env) {
     const usePostgres = !customFilePath && hasDatabaseUrl(env);
@@ -226,8 +227,18 @@ export class PersistentStore {
   /**
    * Executes a synchronous transactional mutation (local file / tests) and schedules
    * PostgreSQL row-locked commit when Postgres driver is active.
+   * When already running inside `runAtomic()`, mutates the locked Postgres draft directly
+   * with zero lost writes or duplicate IDs across concurrent Vercel instances.
    */
   transaction<T>(mutator: (draft: PersistedDatabaseState) => T): T {
+    if (this.activeLockedPgDraft) {
+      const draftCopy = deepClone(this.activeLockedPgDraft);
+      const result = mutator(draftCopy);
+      Object.assign(this.activeLockedPgDraft, draftCopy);
+      this.state = deepClone(this.activeLockedPgDraft);
+      return result;
+    }
+
     const draft = deepClone(this.state);
     const result = mutator(draft);
     if (this.pgDriver) {
@@ -256,6 +267,31 @@ export class PersistentStore {
       this.persistAtomicallyToFile(draft);
       this.state = draft;
     }
+    return result;
+  }
+
+  /**
+   * Runs a callback inside a true PostgreSQL `SELECT ... FOR UPDATE` row lock so all
+   * nested `this.transaction(...)` calls operate atomically against the latest DB state.
+   * Falls back seamlessly to synchronous execution on local file-json driver.
+   */
+  async runAtomic<T>(fn: () => T): Promise<T> {
+    if (!this.pgDriver) {
+      return fn();
+    }
+    if (this.pendingPgFlush) {
+      await this.pendingPgFlush;
+    }
+    const { state, result } = await this.pgDriver.runAtomicTransaction((pgDraft) => {
+      this.activeLockedPgDraft = pgDraft;
+      this.state = deepClone(pgDraft);
+      try {
+        return fn();
+      } finally {
+        this.activeLockedPgDraft = null;
+      }
+    });
+    this.state = state;
     return result;
   }
 

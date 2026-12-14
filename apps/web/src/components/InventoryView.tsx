@@ -1,8 +1,9 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRightLeft,
   Building2,
   Camera,
+  Download,
   Edit3,
   Loader2,
   Package,
@@ -11,13 +12,16 @@ import {
   Search,
   SlidersHorizontal,
   Tag,
+  Upload,
   X,
 } from 'lucide-react';
 import { ValuationMethod } from '@tokoku/shared/enums';
-import { formatIDR } from '@tokoku/shared/decimal';
+import { decAdd, decCompare, decMulInt, decSub, formatIDR, type DecimalStr } from '@tokoku/shared/decimal';
 import type { BarcodeSourceType } from '@tokoku/shared/barcode';
 import { ProductLabelModal } from './ProductLabelModal';
+import { CameraBarcodeScannerModal } from './CameraBarcodeScannerModal';
 import { compressImageFileToDataUrl } from '../lib/imageUpload';
+import { parseCsvLine, parseCsvNumber, stripUtf8Bom } from '../lib/csvImport';
 import type {
   BranchItem,
   BranchStockItem,
@@ -52,10 +56,26 @@ export interface ProductFormPayload {
   initialStockByBranch?: Record<string, number>;
 }
 
+export interface BulkImportProductRow {
+  sku?: string;
+  productName: string;
+  variantName?: string;
+  category?: string;
+  basePrice: string;
+  memberPrice?: string;
+  wholesalePrice?: string;
+  wholesaleMinQty?: number;
+  defaultCostPrice: string;
+  weightGrams?: number;
+  factoryBarcode?: string;
+  initialStock?: number;
+}
+
 interface InventoryViewProps {
   branches: BranchItem[];
   selectedBranchId: string;
   storeName?: string;
+  storeWhatsapp?: string;
   variants: ProductVariantItem[];
   stocks: BranchStockItem[];
   movements: StockMovementItem[];
@@ -72,6 +92,15 @@ interface InventoryViewProps {
     patch: Partial<ProductVariantItem>
   ) => Promise<void> | void;
   onDeactivateProduct?: (variantId: string) => Promise<void> | void;
+  onBulkImportProducts?: (
+    rows: BulkImportProductRow[]
+  ) => Promise<{ createdCount: number; skipped: Array<{ row: number; productName: string; reason: string }> }>;
+  onUpdateStockMeta?: (payload: {
+    branchId: string;
+    variantId: string;
+    reorderPoint?: number;
+    binLocation?: string;
+  }) => Promise<void>;
   onAdjustStock: (
     branchId: string,
     variantId: string,
@@ -101,6 +130,7 @@ export function InventoryView({
   branches,
   selectedBranchId,
   storeName = 'Tokoku',
+  storeWhatsapp = '',
   variants,
   stocks,
   movements,
@@ -111,6 +141,8 @@ export function InventoryView({
   onCreateProduct,
   onUpdateProduct,
   onDeactivateProduct,
+  onBulkImportProducts,
+  onUpdateStockMeta,
   onAdjustStock,
   onTransferStock,
   onUpdateVariantBarcode,
@@ -118,9 +150,29 @@ export function InventoryView({
   const [activeTab, setActiveTab] = useState<'STOCKS' | 'PRODUCTS' | 'BRANCHES'>('STOCKS');
   const [productSearch, setProductSearch] = useState('');
   const [productFilter, setProductFilter] = useState<'ALL' | 'READY' | 'PO' | 'INACTIVE'>('ALL');
+  const [stockSearch, setStockSearch] = useState('');
+  const [stockAlertFilter, setStockAlertFilter] = useState<'ALL' | 'LOW' | 'OUT'>('ALL');
   const [labelModalOpen, setLabelModalOpen] = useState(false);
   const [labelVariantId, setLabelVariantId] = useState<string | null>(null);
   const [labelBranchId, setLabelBranchId] = useState<string | null>(null);
+  const [barcodeCameraOpen, setBarcodeCameraOpen] = useState(false);
+
+  // CSV Bulk Import modal state
+  const [importModalOpen, setImportModalOpen] = useState(false);
+  const [csvImportText, setCsvImportText] = useState('');
+  const [importBusy, setImportBusy] = useState(false);
+
+  // Stock Meta (Reorder Point & Bin Location) modal state
+  const [metaModalStock, setMetaModalStock] = useState<{
+    branchId: string;
+    variantId: string;
+    productName: string;
+    branchCode: string;
+    reorderPoint: string;
+    binLocation: string;
+  } | null>(null);
+  const [metaBusy, setMetaBusy] = useState(false);
+  const adjustFormRef = useRef<HTMLFormElement | null>(null);
 
   // Product modal state (Create / Edit)
   const [productModalOpen, setProductModalOpen] = useState(false);
@@ -155,7 +207,7 @@ export function InventoryView({
   const [branchCity, setBranchCity] = useState('');
   const [branchAddress, setBranchAddress] = useState('');
   const [branchPhone, setBranchPhone] = useState('');
-  const [branchWa, setBranchWa] = useState('628119001099');
+  const [branchWa, setBranchWa] = useState(storeWhatsapp || '');
   const [branchHours, setBranchHours] = useState('09:00–21:00 WIB');
   const [branchLat, setBranchLat] = useState('-6.2000');
   const [branchLon, setBranchLon] = useState('106.8166');
@@ -167,30 +219,118 @@ export function InventoryView({
   const [adjBranchId, setAdjBranchId] = useState(branches[0]?.id ?? '');
   const [adjVariantId, setAdjVariantId] = useState(variants[0]?.id ?? '');
   const [adjDelta, setAdjDelta] = useState('10');
-  const [adjCost, setAdjCost] = useState('1900000');
+  const [adjCost, setAdjCost] = useState(() =>
+    variants[0] ? String(Math.round(Number(variants[0].defaultCostPrice) || 0)) : '0'
+  );
   const [adjNotes, setAdjNotes] = useState('Restock pembelian supplier batch baru');
 
   // Stock transfer form
   const [trFromBranch, setTrFromBranch] = useState(branches[0]?.id ?? '');
   const [trToBranch, setTrToBranch] = useState(branches[1]?.id ?? branches[0]?.id ?? '');
-  const [trVariantId, setTrVariantId] = useState(variants[1]?.id ?? variants[0]?.id ?? '');
+  const [trVariantId, setTrVariantId] = useState(
+    variants.find((v) => !v.isPreorder)?.id ?? variants[0]?.id ?? ''
+  );
   const [trQty, setTrQty] = useState('2');
 
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  // Keep stock adjust/transfer selectors synced whenever branches/variants change (e.g. after Clean-Start Reset)
+  useEffect(() => {
+    if (branches.length > 0) {
+      if (!branches.some((b) => b.id === adjBranchId)) {
+        setAdjBranchId(selectedBranchId !== 'ALL' ? selectedBranchId : branches[0].id);
+      }
+      if (!branches.some((b) => b.id === trFromBranch)) {
+        setTrFromBranch(branches[0].id);
+      }
+      if (!branches.some((b) => b.id === trToBranch)) {
+        setTrToBranch(branches[1]?.id ?? branches[0].id);
+      }
+    }
+  }, [branches, selectedBranchId, adjBranchId, trFromBranch, trToBranch]);
+
+  useEffect(() => {
+    if (variants.length > 0) {
+      if (!variants.some((v) => v.id === adjVariantId)) {
+        setAdjVariantId(variants[0].id);
+      }
+      const readyList = variants.filter((v) => !v.isPreorder);
+      if (readyList.length > 0 && !readyList.some((v) => v.id === trVariantId)) {
+        setTrVariantId(readyList[0].id);
+      }
+    }
+  }, [variants, adjVariantId, trVariantId]);
+
+  // Auto-populate unit HPP cost when selected branch/SKU changes
+  useEffect(() => {
+    const matchedStock = stocks.find(
+      (s) => s.branchId === adjBranchId && s.variantId === adjVariantId
+    );
+    const matchedVariant = variants.find((v) => v.id === adjVariantId);
+    const bestCost = matchedStock?.weightedAvgCost || matchedVariant?.defaultCostPrice;
+    if (bestCost !== undefined) {
+      setAdjCost(String(Math.round(Number(bestCost) || 0)));
+    }
+  }, [adjBranchId, adjVariantId, stocks, variants]);
+
   const visibleStocks = useMemo(() => {
     const filtered =
       selectedBranchId === 'ALL'
         ? stocks
         : stocks.filter((s) => s.branchId === selectedBranchId);
-    return filtered.map((s) => ({
-      ...s,
-      branch: branches.find((b) => b.id === s.branchId),
-      variant: variants.find((v) => v.id === s.variantId),
-    }));
-  }, [stocks, selectedBranchId, branches, variants]);
+    const q = stockSearch.trim().toLowerCase();
+    return filtered
+      .map((s) => ({
+        ...s,
+        branch: branches.find((b) => b.id === s.branchId),
+        variant: variants.find((v) => v.id === s.variantId),
+      }))
+      .filter((row) => {
+        if (!row.variant || row.variant.isActive === false) return false;
+        if (stockAlertFilter === 'OUT' && row.physicalQty > 0) return false;
+        if (
+          stockAlertFilter === 'LOW' &&
+          !(row.reorderPoint > 0 && row.physicalQty <= row.reorderPoint)
+        ) {
+          return false;
+        }
+        if (!q) return true;
+        return (
+          row.variant.productName.toLowerCase().includes(q) ||
+          row.variant.sku.toLowerCase().includes(q) ||
+          row.binLocation.toLowerCase().includes(q) ||
+          (row.branch?.code ?? '').toLowerCase().includes(q) ||
+          (row.branch?.name ?? '').toLowerCase().includes(q)
+        );
+      });
+  }, [stocks, selectedBranchId, branches, variants, stockSearch, stockAlertFilter]);
+
+  const stockValuationSummary = useMemo(() => {
+    const branchRows =
+      selectedBranchId === 'ALL'
+        ? stocks
+        : stocks.filter((s) => s.branchId === selectedBranchId);
+    let totalUnits = 0;
+    let totalAssetValue: DecimalStr = '0.00';
+    let lowCount = 0;
+    let outCount = 0;
+    for (const s of branchRows) {
+      const v = variants.find((item) => item.id === s.variantId);
+      if (!v || v.isActive === false || v.isPreorder) continue;
+      totalUnits += Math.max(0, s.physicalQty);
+      if (s.physicalQty > 0) {
+        totalAssetValue = decAdd(
+          totalAssetValue,
+          decMulInt(s.weightedAvgCost || v.defaultCostPrice || '0.00', s.physicalQty)
+        );
+      }
+      if (s.physicalQty <= 0) outCount += 1;
+      else if (s.reorderPoint > 0 && s.physicalQty <= s.reorderPoint) lowCount += 1;
+    }
+    return { totalUnits, totalAssetValue, lowCount, outCount };
+  }, [stocks, selectedBranchId, variants]);
 
   const filteredProducts = useMemo(() => {
     const q = productSearch.trim().toLowerCase();
@@ -413,7 +553,7 @@ export function InventoryView({
     setBranchCity('');
     setBranchAddress('');
     setBranchPhone('');
-    setBranchWa('628119001099');
+    setBranchWa(storeWhatsapp || '');
     setBranchHours('09:00–21:00 WIB');
     setBranchLat('-6.2000');
     setBranchLon('106.8166');
@@ -455,8 +595,8 @@ export function InventoryView({
           name: branchName.trim(),
           city: branchCity.trim(),
           address: branchAddress.trim() || `Alamat ${branchCity}`,
-          phone: branchPhone.trim() || '021-5000-0000',
-          whatsappOfficialNo: branchWa.trim() || '628119001099',
+          phone: branchPhone.trim() || storeWhatsapp || '',
+          whatsappOfficialNo: branchWa.trim() || storeWhatsapp || '',
           operatingHours: branchHours.trim() || '09:00–21:00 WIB',
           latitude: Number(branchLat) || 0,
           longitude: Number(branchLon) || 0,
@@ -470,8 +610,8 @@ export function InventoryView({
           name: branchName.trim(),
           city: branchCity.trim(),
           address: branchAddress.trim() || `Alamat ${branchCity}`,
-          phone: branchPhone.trim() || '021-5000-0000',
-          whatsappOfficialNo: branchWa.trim() || '628119001099',
+          phone: branchPhone.trim() || storeWhatsapp || '',
+          whatsappOfficialNo: branchWa.trim() || storeWhatsapp || '',
           latitude: Number(branchLat) || 0,
           longitude: Number(branchLon) || 0,
           valuationMethod: branchValuation,
@@ -504,6 +644,174 @@ export function InventoryView({
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleExportProductsCsv = () => {
+    const headers = [
+      'SKU',
+      'NamaProduk',
+      'Varian',
+      'Kategori',
+      'HargaEceran',
+      'HargaMember',
+      'HargaGrosir',
+      'MinGrosir',
+      'HPP',
+      'BeratGram',
+      'BarcodePabrik',
+      'StokAwal',
+    ];
+    const esc = (v: string | number) => {
+      const s = String(v ?? '');
+      const safe = /^[=+\-@]/.test(s) ? `'${s}` : s;
+      return safe.includes(',') || safe.includes('"') || safe.includes('\n')
+        ? `"${safe.replace(/"/g, '""')}"`
+        : safe;
+    };
+    const primaryBranchId =
+      selectedBranchId !== 'ALL' ? selectedBranchId : branches[0]?.id ?? '';
+    const lines = [
+      headers.join(','),
+      ...variants.map((v) => {
+        const st = stocks.find((s) => s.branchId === primaryBranchId && s.variantId === v.id);
+        return [
+          v.sku,
+          v.productName,
+          v.variantName,
+          v.category,
+          Math.round(Number(v.basePrice)),
+          Math.round(Number(v.memberPrice)),
+          Math.round(Number(v.wholesalePrice)),
+          v.wholesaleMinQty,
+          Math.round(Number(v.defaultCostPrice)),
+          v.weightGrams,
+          v.factoryBarcode ?? '',
+          st?.physicalQty ?? 0,
+        ]
+          .map(esc)
+          .join(',');
+      }),
+    ];
+    const blob = new Blob([`\uFEFF${lines.join('\n')}`], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `katalog-produk-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleDownloadCsvTemplate = () => {
+    const sample = [
+      'SKU,NamaProduk,Varian,Kategori,HargaEceran,HargaMember,HargaGrosir,MinGrosir,HPP,BeratGram,BarcodePabrik,StokAwal',
+      'KRP-BLD-250,Keripik Singkong Balado,250g,Makanan Ringan,18000,16500,15000,10,11000,250,8991234560012,50',
+      'SMB-TERI-150,Sambal Teri Medan,150g Pedas,Sambal & Bumbu,28000,26000,24000,6,17500,180,,30',
+    ].join('\n');
+    const blob = new Blob([`\uFEFF${sample}`], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'template-impor-produk-umkm.csv';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleBulkImportSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onBulkImportProducts) return;
+    setErrorMsg(null);
+    setFeedback(null);
+    const rawLines = stripUtf8Bom(csvImportText)
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (rawLines.length === 0) {
+      setErrorMsg('Tempel atau unggah isi file CSV terlebih dahulu.');
+      return;
+    }
+
+    const startIdx = rawLines[0].toLowerCase().includes('namaproduk') || rawLines[0].toLowerCase().includes('hargaeceran') ? 1 : 0;
+    const rows: BulkImportProductRow[] = [];
+    for (let i = startIdx; i < rawLines.length; i += 1) {
+      const cols = parseCsvLine(rawLines[i]);
+      const [sku, productName, variantName, category, baseRaw, memberRaw, wsRaw, wsMinRaw, hppRaw, weightRaw, barcodeRaw, stockRaw] = cols;
+      if (!productName) continue;
+      const baseNum = Math.max(0, parseCsvNumber(baseRaw, 0));
+      const memberNum = Math.max(0, parseCsvNumber(memberRaw, baseNum));
+      const wsNum = Math.max(0, parseCsvNumber(wsRaw, baseNum));
+      const hppNum = Math.max(0, parseCsvNumber(hppRaw, 0));
+      rows.push({
+        sku: sku || undefined,
+        productName,
+        variantName: variantName || 'Standar',
+        category: category || 'Umum',
+        basePrice: baseNum.toFixed(2),
+        memberPrice: memberNum.toFixed(2),
+        wholesalePrice: wsNum.toFixed(2),
+        wholesaleMinQty: Math.max(1, Math.trunc(parseCsvNumber(wsMinRaw, 5)) || 5),
+        defaultCostPrice: hppNum.toFixed(2),
+        weightGrams: Math.max(1, Math.trunc(parseCsvNumber(weightRaw, 500)) || 500),
+        factoryBarcode: barcodeRaw || undefined,
+        initialStock: Math.max(0, Math.trunc(parseCsvNumber(stockRaw, 0)) || 0),
+      });
+    }
+
+    if (rows.length === 0) {
+      setErrorMsg('Tidak ada baris produk valid yang dapat diimpor dari CSV.');
+      return;
+    }
+
+    setImportBusy(true);
+    try {
+      const res = await onBulkImportProducts(rows);
+      setImportModalOpen(false);
+      setCsvImportText('');
+      setFeedback(
+        `Impor CSV selesai: ${res.createdCount} produk berhasil ditambahkan${res.skipped.length > 0 ? `, ${res.skipped.length} baris dilewati (${res.skipped[0]?.reason ?? ''})` : ''}.`
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal mengimpor CSV.');
+    } finally {
+      setImportBusy(false);
+    }
+  };
+
+  const handleSaveStockMeta = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!metaModalStock || !onUpdateStockMeta) return;
+    const minQty = Math.max(0, parseInt(metaModalStock.reorderPoint, 10) || 0);
+    setMetaBusy(true);
+    setErrorMsg(null);
+    setFeedback(null);
+    try {
+      await onUpdateStockMeta({
+        branchId: metaModalStock.branchId,
+        variantId: metaModalStock.variantId,
+        reorderPoint: minQty,
+        binLocation: metaModalStock.binLocation.trim() || undefined,
+      });
+      setFeedback(
+        `Aturan stok ${metaModalStock.productName} (${metaModalStock.branchCode}) diperbarui: Batas min ${minQty} pcs, Rak ${metaModalStock.binLocation.trim()}.`
+      );
+      setMetaModalStock(null);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal memperbarui aturan stok.');
+    } finally {
+      setMetaBusy(false);
+    }
+  };
+
+  const handleQuickRestockRow = (branchId: string, variantId: string, unitCost: string) => {
+    setAdjBranchId(branchId);
+    setAdjVariantId(variantId);
+    setAdjDelta('10');
+    setAdjCost(String(Math.round(Number(unitCost) || 0)));
+    setAdjNotes('Restock cepat dari tabel stok');
+    adjustFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   };
 
   const handleAdjustSubmit = async (e: React.FormEvent) => {
@@ -611,6 +919,26 @@ export function InventoryView({
             >
               <Plus className="w-3.5 h-3.5" />
               Tambah Produk
+            </button>
+          )}
+          {canManageCatalog && onBulkImportProducts && (
+            <button
+              type="button"
+              onClick={() => setImportModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-teal-900 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-md whitespace-nowrap"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              Impor CSV
+            </button>
+          )}
+          {canManageStock && variants.length > 0 && (
+            <button
+              type="button"
+              onClick={handleExportProductsCsv}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Ekspor CSV
             </button>
           )}
           {canManageCatalog && (
@@ -734,11 +1062,28 @@ export function InventoryView({
                           {formatIDR(v.wholesalePrice)} (≥{v.wholesaleMinQty})
                         </div>
                       </td>
-                      {canManageStock && (
-                        <td className="px-3 py-3 text-right font-mono tabular-nums text-slate-700">
-                          {formatIDR(v.defaultCostPrice)}
-                        </td>
-                      )}
+                      {canManageStock && (() => {
+                        const unitProfit = decSub(v.basePrice, v.defaultCostPrice);
+                        const baseNum = Number(v.basePrice);
+                        const marginPct =
+                          baseNum > 0 ? Math.round((Number(unitProfit) / baseNum) * 1000) / 10 : 0;
+                        return (
+                          <td className="px-3 py-3 text-right font-mono tabular-nums">
+                            <div className="text-slate-700">{formatIDR(v.defaultCostPrice)}</div>
+                            <div
+                              className={`text-[11px] font-medium ${
+                                decCompare(unitProfit, '0.00') <= 0
+                                  ? 'text-rose-700'
+                                  : marginPct >= 25
+                                    ? 'text-emerald-700'
+                                    : 'text-amber-700'
+                              }`}
+                            >
+                              Untung {formatIDR(unitProfit)} ({marginPct}%)
+                            </div>
+                          </td>
+                        );
+                      })()}
                       <td className="px-3 py-3 text-xs font-medium">
                         {v.isActive === false ? (
                           <span className="text-red-700">Nonaktif</span>
@@ -1024,10 +1369,57 @@ export function InventoryView({
       {/* TAB 3: STOK & MUTASI */}
       {activeTab === 'STOCKS' && (
         <div className="space-y-6">
+          {/* Inventory Valuation & Alert KPI Strip */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="bg-white border border-slate-200 rounded-lg p-3.5">
+              <div className="text-[11px] font-medium text-slate-500">Total Unit Ready-Stock</div>
+              <div className="text-lg font-bold font-mono text-slate-900 mt-0.5 tabular-nums">
+                {stockValuationSummary.totalUnits.toLocaleString('id-ID')} pcs
+              </div>
+            </div>
+            {canManageStock && (
+              <div className="bg-white border border-slate-200 rounded-lg p-3.5">
+                <div className="text-[11px] font-medium text-slate-500">Valuasi Modal Persediaan</div>
+                <div className="text-lg font-bold font-mono text-teal-800 mt-0.5 tabular-nums">
+                  {formatIDR(stockValuationSummary.totalAssetValue)}
+                </div>
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={() => setStockAlertFilter((prev) => (prev === 'LOW' ? 'ALL' : 'LOW'))}
+              className={`text-left border rounded-lg p-3.5 transition-colors ${
+                stockAlertFilter === 'LOW'
+                  ? 'bg-amber-50 border-amber-300'
+                  : 'bg-white border-slate-200 hover:bg-amber-50/40'
+              }`}
+            >
+              <div className="text-[11px] font-medium text-amber-800">Stok Menipis</div>
+              <div className="text-lg font-bold font-mono text-amber-700 mt-0.5 tabular-nums">
+                {stockValuationSummary.lowCount} SKU
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => setStockAlertFilter((prev) => (prev === 'OUT' ? 'ALL' : 'OUT'))}
+              className={`text-left border rounded-lg p-3.5 transition-colors ${
+                stockAlertFilter === 'OUT'
+                  ? 'bg-rose-50 border-rose-300'
+                  : 'bg-white border-slate-200 hover:bg-rose-50/40'
+              }`}
+            >
+              <div className="text-[11px] font-medium text-rose-800">Stok Habis (0)</div>
+              <div className="text-lg font-bold font-mono text-rose-700 mt-0.5 tabular-nums">
+                {stockValuationSummary.outCount} SKU
+              </div>
+            </button>
+          </div>
+
           {/* Adjust + Transfer Panels (Admin only) */}
           {canManageStock && (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <form
+              ref={adjustFormRef}
               onSubmit={handleAdjustSubmit}
               className="bg-white border border-slate-200 rounded-lg p-5 space-y-3"
             >
@@ -1209,12 +1601,51 @@ export function InventoryView({
 
           {/* Branch Stocks Table */}
           <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-200">
-              <h2 className="text-base font-semibold text-slate-900">
-                {canManageStock
-                  ? 'Pool Stok Cabang & Kolom Sinkronisasi Google Sheets'
-                  : 'Ketersediaan Stok Cabang (Read-Only)'}
-              </h2>
+            <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900">
+                  {canManageStock
+                    ? 'Pool Stok Cabang & Alert Stok Minimum'
+                    : 'Ketersediaan Stok Cabang (Read-Only)'}
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Menampilkan {visibleStocks.length} baris stok aktif
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2" />
+                  <input
+                    type="text"
+                    value={stockSearch}
+                    onChange={(e) => setStockSearch(e.target.value)}
+                    placeholder="Cari SKU, produk, rak..."
+                    className="pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-md w-48"
+                  />
+                </div>
+                <div className="inline-flex items-center p-0.5 bg-slate-100 rounded-md">
+                  {(
+                    [
+                      { id: 'ALL', label: 'Semua' },
+                      { id: 'LOW', label: 'Menipis' },
+                      { id: 'OUT', label: 'Habis' },
+                    ] as const
+                  ).map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setStockAlertFilter(f.id)}
+                      className={`px-2.5 py-1 text-xs font-medium rounded whitespace-nowrap ${
+                        stockAlertFilter === f.id
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
@@ -1222,63 +1653,114 @@ export function InventoryView({
                   <tr>
                     <th className="text-left font-medium px-5 py-2.5">Cabang &amp; Rak</th>
                     <th className="text-left font-medium px-3 py-2.5">SKU &amp; Produk</th>
-                    <th className="text-right font-medium px-3 py-2.5">Fisik</th>
-                    <th className="text-right font-medium px-3 py-2.5">Terkunci</th>
+                    <th className="text-right font-medium px-3 py-2.5">Fisik / Min</th>
                     <th className="text-right font-medium px-3 py-2.5">Terjual</th>
                     {canManageStock && (
                       <th className="text-right font-medium px-3 py-2.5">HPP Rata-rata</th>
                     )}
-                    <th className="text-right font-medium px-3 py-2.5">Versi</th>
                     {canManageStock && (
-                      <th className="text-right font-medium px-5 py-2.5">Label</th>
+                      <th className="text-right font-medium px-5 py-2.5">Aksi</th>
                     )}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {visibleStocks.map((row) => (
-                    <tr key={`${row.branchId}-${row.variantId}`} className="hover:bg-slate-50">
-                      <td className="px-5 py-3">
-                        <div className="font-medium text-slate-900">{row.branch?.code}</div>
-                        <div className="text-xs text-slate-500 font-mono">{row.binLocation}</div>
+                  {visibleStocks.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={canManageStock ? 6 : 4}
+                        className="px-5 py-8 text-center text-sm text-slate-500"
+                      >
+                        Tidak ada stok produk yang cocok dengan filter saat ini.
                       </td>
-                      <td className="px-3 py-3">
-                        <div className="font-medium text-slate-900">
-                          {row.variant?.productName}
-                        </div>
-                        <div className="text-xs text-slate-500 font-mono">{row.variant?.sku}</div>
-                      </td>
-                      <td className="px-3 py-3 text-right font-mono tabular-nums font-medium text-slate-900">
-                        {row.physicalQty}
-                      </td>
-                      <td className="px-3 py-3 text-right font-mono tabular-nums text-slate-600">
-                        {row.lockedQty}
-                      </td>
-                      <td className="px-3 py-3 text-right font-mono tabular-nums text-slate-600">
-                        {row.soldQtyCumulative}
-                      </td>
-                      {canManageStock && (
-                        <td className="px-3 py-3 text-right font-mono tabular-nums text-slate-900">
-                          {formatIDR(row.weightedAvgCost)}
-                        </td>
-                      )}
-                      <td className="px-3 py-3 text-right font-mono tabular-nums text-xs text-slate-500">
-                        v{row.version}
-                      </td>
-                      {canManageStock && (
-                        <td className="px-5 py-3 text-right">
-                          <button
-                            type="button"
-                            onClick={() => openLabelModalFor(row.variantId, row.branchId)}
-                            aria-label={`Cetak label ${row.variant?.productName ?? row.variantId}`}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-teal-900 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded whitespace-nowrap"
-                          >
-                            <Tag className="w-3 h-3" />
-                            Cetak Label
-                          </button>
-                        </td>
-                      )}
                     </tr>
-                  ))}
+                  ) : (
+                    visibleStocks.map((row) => {
+                      const isOut = row.physicalQty <= 0;
+                      const isLow = row.reorderPoint > 0 && row.physicalQty <= row.reorderPoint;
+                      return (
+                        <tr key={`${row.branchId}-${row.variantId}`} className="hover:bg-slate-50">
+                          <td className="px-5 py-3">
+                            <div className="font-medium text-slate-900">{row.branch?.code}</div>
+                            <div className="text-xs text-slate-500 font-mono">Rak {row.binLocation}</div>
+                          </td>
+                          <td className="px-3 py-3">
+                            <div className="font-medium text-slate-900">
+                              {row.variant?.productName}
+                            </div>
+                            <div className="text-xs text-slate-500 font-mono">{row.variant?.sku}</div>
+                          </td>
+                          <td className="px-3 py-3 text-right font-mono tabular-nums">
+                            <span
+                              className={`font-semibold ${
+                                isOut
+                                  ? 'text-red-700'
+                                  : isLow
+                                    ? 'text-amber-700'
+                                    : 'text-slate-900'
+                              }`}
+                            >
+                              {row.physicalQty}
+                            </span>
+                            <span className="text-xs text-slate-400"> / min {row.reorderPoint}</span>
+                          </td>
+                          <td className="px-3 py-3 text-right font-mono tabular-nums text-slate-600">
+                            {row.soldQtyCumulative}
+                          </td>
+                          {canManageStock && (
+                            <td className="px-3 py-3 text-right font-mono tabular-nums text-slate-900">
+                              {formatIDR(row.weightedAvgCost)}
+                            </td>
+                          )}
+                          {canManageStock && (
+                            <td className="px-5 py-3 text-right">
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleQuickRestockRow(
+                                      row.branchId,
+                                      row.variantId,
+                                      row.weightedAvgCost
+                                    )
+                                  }
+                                  className="px-2 py-1 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded whitespace-nowrap"
+                                >
+                                  + Restock
+                                </button>
+                                {onUpdateStockMeta && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setMetaModalStock({
+                                        branchId: row.branchId,
+                                        variantId: row.variantId,
+                                        productName: row.variant?.productName ?? row.variantId,
+                                        branchCode: row.branch?.code ?? row.branchId,
+                                        reorderPoint: String(row.reorderPoint),
+                                        binLocation: row.binLocation,
+                                      })
+                                    }
+                                    className="px-2 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded whitespace-nowrap"
+                                  >
+                                    Rak/Min
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => openLabelModalFor(row.variantId, row.branchId)}
+                                  aria-label={`Cetak label ${row.variant?.productName ?? row.variantId}`}
+                                  className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-teal-900 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded whitespace-nowrap"
+                                >
+                                  <Tag className="w-3 h-3" />
+                                  Label
+                                </button>
+                              </div>
+                            </td>
+                          )}
+                        </tr>
+                      );
+                    })
+                  )}
                 </tbody>
               </table>
             </div>
@@ -1498,14 +1980,24 @@ export function InventoryView({
                   <label htmlFor="prod-barcode" className="block text-xs font-medium text-slate-700 mb-1">
                     Barcode Pabrik (Opsional)
                   </label>
-                  <input
-                    id="prod-barcode"
-                    type="text"
-                    value={pFactoryBarcode}
-                    onChange={(e) => setPFactoryBarcode(e.target.value)}
-                    placeholder="EAN-13 pabrik"
-                    className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-md font-mono"
-                  />
+                  <div className="flex gap-1.5">
+                    <input
+                      id="prod-barcode"
+                      type="text"
+                      value={pFactoryBarcode}
+                      onChange={(e) => setPFactoryBarcode(e.target.value)}
+                      placeholder="EAN-13 pabrik"
+                      className="flex-1 min-w-0 px-2.5 py-1.5 text-sm border border-slate-300 rounded-md font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setBarcodeCameraOpen(true)}
+                      title="Scan barcode dengan kamera HP"
+                      className="inline-flex items-center justify-center px-2.5 py-1.5 text-xs font-medium text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-md shrink-0"
+                    >
+                      <Camera className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
               </div>
 
@@ -1732,6 +2224,206 @@ export function InventoryView({
               >
                 {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                 {editingVariantId ? 'Simpan Perubahan' : 'Simpan Produk Baru'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Camera Barcode Scanner for Add/Edit Product Modal */}
+      <CameraBarcodeScannerModal
+        open={barcodeCameraOpen}
+        onClose={() => setBarcodeCameraOpen(false)}
+        continuous={false}
+        title="Scan Barcode Kemasan Produk"
+        subtitle="Arahkan kamera ke barcode pabrik pada kemasan produk."
+        onDetected={(code) => {
+          setPFactoryBarcode(code);
+          return `Barcode terbaca: ${code}`;
+        }}
+      />
+
+      {/* Modal: Edit Reorder Point & Bin Location */}
+      {metaModalStock && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="stock-meta-title"
+        >
+          <form
+            onSubmit={handleSaveStockMeta}
+            className="bg-white border border-slate-200 rounded-xl w-full max-w-sm shadow-xl overflow-hidden"
+          >
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+              <h3 id="stock-meta-title" className="text-sm font-semibold text-slate-900">
+                Atur Rak &amp; Batas Stok Minimum
+              </h3>
+              <button
+                type="button"
+                onClick={() => setMetaModalStock(null)}
+                aria-label="Tutup modal rak"
+                className="p-1 text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-3">
+              <div className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded p-2.5">
+                <strong className="text-slate-900">{metaModalStock.productName}</strong> · Cabang{' '}
+                <span className="font-mono">{metaModalStock.branchCode}</span>
+              </div>
+              <div>
+                <label htmlFor="meta-reorder" className="block text-xs font-medium text-slate-700 mb-1">
+                  Batas Stok Menipis (Reorder Point, pcs)
+                </label>
+                <input
+                  id="meta-reorder"
+                  type="number"
+                  min="0"
+                  required
+                  value={metaModalStock.reorderPoint}
+                  onChange={(e) =>
+                    setMetaModalStock((prev) =>
+                      prev ? { ...prev, reorderPoint: e.target.value } : null
+                    )
+                  }
+                  className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md"
+                />
+              </div>
+              <div>
+                <label htmlFor="meta-bin" className="block text-xs font-medium text-slate-700 mb-1">
+                  Kode Rak / Lokasi Penyimpanan
+                </label>
+                <input
+                  id="meta-bin"
+                  type="text"
+                  maxLength={32}
+                  value={metaModalStock.binLocation}
+                  onChange={(e) =>
+                    setMetaModalStock((prev) =>
+                      prev ? { ...prev, binLocation: e.target.value } : null
+                    )
+                  }
+                  placeholder="Contoh: RAK-A1 / ETALASE-2"
+                  className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md"
+                />
+              </div>
+            </div>
+            <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setMetaModalStock(null)}
+                className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={metaBusy}
+                className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md disabled:opacity-60"
+              >
+                {metaBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                Simpan
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Modal: Impor Produk Massal via CSV */}
+      {importModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="csv-import-title"
+        >
+          <form
+            onSubmit={handleBulkImportSubmit}
+            className="bg-white border border-slate-200 rounded-xl w-full max-w-2xl max-h-[90vh] flex flex-col shadow-xl overflow-hidden"
+          >
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between shrink-0">
+              <div className="flex items-center gap-2">
+                <Upload className="w-4 h-4 text-teal-700" />
+                <h3 id="csv-import-title" className="text-base font-semibold text-slate-900">
+                  Impor Produk Massal (CSV / Excel)
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setImportModalOpen(false)}
+                aria-label="Tutup modal impor CSV"
+                className="p-1 text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-teal-50 border border-teal-200 rounded-lg p-3 text-xs text-teal-950">
+                <span>
+                  Unduh template CSV, isi daftar produk di Excel/Google Sheets, lalu unggah file `.csv` di sini.
+                </span>
+                <button
+                  type="button"
+                  onClick={handleDownloadCsvTemplate}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-teal-900 bg-white border border-teal-300 hover:bg-teal-100 rounded whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Unduh Template CSV
+                </button>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                  Pilih File CSV (atau tempel teks CSV di bawah)
+                </label>
+                <input
+                  type="file"
+                  accept=".csv,text/csv,text/plain"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    const reader = new FileReader();
+                    reader.onload = () => {
+                      setCsvImportText(String(reader.result ?? ''));
+                    };
+                    reader.readAsText(file, 'utf-8');
+                    e.target.value = '';
+                  }}
+                  className="block w-full text-xs text-slate-600 file:mr-3 file:py-1.5 file:px-3 file:rounded-md file:border file:border-slate-300 file:text-xs file:font-medium file:bg-slate-50 hover:file:bg-slate-100"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="csv-import-textarea" className="block text-xs font-medium text-slate-700 mb-1">
+                  Isi CSV (Kolom: SKU, NamaProduk, Varian, Kategori, HargaEceran, HargaMember, HargaGrosir, MinGrosir, HPP, BeratGram, BarcodePabrik, StokAwal)
+                </label>
+                <textarea
+                  id="csv-import-textarea"
+                  rows={8}
+                  value={csvImportText}
+                  onChange={(e) => setCsvImportText(e.target.value)}
+                  placeholder="KRP-BLD-250,Keripik Singkong Balado,250g,Makanan Ringan,18000,16500,15000,10,11000,250,8991234560012,50"
+                  className="w-full p-3 text-xs font-mono border border-slate-300 rounded-md"
+                />
+              </div>
+            </div>
+            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex justify-end gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setImportModalOpen(false)}
+                className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={importBusy || !csvImportText.trim()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md disabled:opacity-50"
+              >
+                {importBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                Mulai Impor Produk
               </button>
             </div>
           </form>

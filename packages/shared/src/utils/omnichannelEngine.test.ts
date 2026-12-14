@@ -23,6 +23,7 @@ import {
   canTransitionOrderStatus,
   createReversalJournal,
   generateDoubleEntryJournalForOrder,
+  generatePaymentSettlementJournal,
   renderWhatsAppTemplate,
   resolveUnitPrice,
   selectNearestFulfillmentBranch,
@@ -197,6 +198,138 @@ test('Double-Entry GL balances Ready-Stock and books Pre-Order DP as Unearned Re
   assert.equal(rev.totalDebit, rev.totalCredit);
   assert.equal(rev.reversalOfId, jPo.id);
   assert.ok(rev.lines.some((l) => l.accountCode === '2103' && l.debit === '169500.00'));
+
+  // Mixed Ready-Stock + Pre-Order where discount exceeds ready subtotal stays balanced
+  const mixedDiscountOrder: OrderItemRecord = {
+    ...readyOrder,
+    id: 'ord-mixed-disc',
+    orderCode: 'WA-2026-0003',
+    channel: SalesChannel.WHATSAPP,
+    itemsSubtotal: '150000.00',
+    discountTotal: '70000.00',
+    taxTotal: '0.00',
+    shippingCost: '0.00',
+    gatewayAdminFee: '0.00',
+    grandTotal: '80000.00',
+    paidAmount: '80000.00',
+    remainingBalance: '0.00',
+    totalCogs: '25000.00',
+    items: [
+      {
+        variantId: 'v-ready',
+        sku: 'RDY-1',
+        productName: 'Snack Ready',
+        variantName: '100g',
+        qty: 1,
+        unitPrice: '50000.00',
+        lineSubtotal: '50000.00',
+        unitCogs: '25000.00',
+        lineCogs: '25000.00',
+        binLocation: 'JKT-R01',
+        weightGramsTotal: 100,
+        isPreorder: false,
+      },
+      {
+        variantId: 'v-po',
+        sku: 'PO-1',
+        productName: 'Hampers PO',
+        variantName: 'Box',
+        qty: 1,
+        unitPrice: '100000.00',
+        lineSubtotal: '100000.00',
+        unitCogs: '0.00',
+        lineCogs: '0.00',
+        binLocation: 'ZONE-PO',
+        weightGramsTotal: 500,
+        isPreorder: true,
+      },
+    ],
+    payments: [
+      {
+        method: PaymentMethod.BANK_TRANSFER,
+        amount: '80000.00',
+        gatewayFee: '0.00',
+        idempotencyKey: 'idem-mixed-disc',
+      },
+    ],
+  };
+  const jMixed = generateDoubleEntryJournalForOrder(mixedDiscountOrder, 4);
+  assert.equal(jMixed.totalDebit, jMixed.totalCredit);
+  assert.ok(jMixed.lines.some((l) => l.accountCode === '2103' && l.credit === '80000.00'));
+
+  // Low-value UMKM transaction where VA flat fee (4000) exceeds paid amount (2000) stays balanced
+  const lowValueVaOrder: OrderItemRecord = {
+    ...readyOrder,
+    id: 'ord-low-va',
+    orderCode: 'ORD-2026-0004',
+    itemsSubtotal: '2000.00',
+    discountTotal: '0.00',
+    taxTotal: '0.00',
+    shippingCost: '0.00',
+    gatewayAdminFee: '4000.00',
+    grandTotal: '2000.00',
+    paidAmount: '2000.00',
+    remainingBalance: '0.00',
+    totalCogs: '1000.00',
+    items: [],
+    payments: [
+      {
+        method: PaymentMethod.VIRTUAL_ACCOUNT,
+        amount: '2000.00',
+        gatewayFee: '4000.00',
+        idempotencyKey: 'idem-low-va',
+      },
+    ],
+  };
+  const jLowVa = generateDoubleEntryJournalForOrder(lowValueVaOrder, 5);
+  assert.equal(jLowVa.totalDebit, jLowVa.totalCredit);
+
+  const jLowSettle = generatePaymentSettlementJournal({
+    order: lowValueVaOrder,
+    amountSettled: '2000.00',
+    paymentMethod: PaymentMethod.VIRTUAL_ACCOUNT,
+    gatewayFee: '4000.00',
+    journalSequence: 6,
+    isPreorderDeposit: false,
+  });
+  assert.equal(jLowSettle.totalDebit, jLowSettle.totalCredit);
+
+  // Split Payment (CASH + QRIS) splits debits accurately between 1101 Cash Drawer and 1102 Bank/Gateway
+  const splitOrder: OrderItemRecord = {
+    ...readyOrder,
+    id: 'ord-split-pos',
+    orderCode: 'POS-2026-0005',
+    channel: SalesChannel.POS,
+    itemsSubtotal: '100000.00',
+    discountTotal: '0.00',
+    taxTotal: '0.00',
+    shippingCost: '0.00',
+    gatewayAdminFee: '420.00', // 0.70% of 60,000 QRIS
+    grandTotal: '100000.00',
+    paidAmount: '100000.00',
+    remainingBalance: '0.00',
+    totalCogs: '55000.00',
+    items: [],
+    payments: [
+      {
+        method: PaymentMethod.CASH,
+        amount: '40000.00',
+        gatewayFee: '0.00',
+        idempotencyKey: 'idem-split-cash',
+      },
+      {
+        method: PaymentMethod.QRIS,
+        amount: '60000.00',
+        gatewayFee: '420.00',
+        idempotencyKey: 'idem-split-qris',
+      },
+    ],
+  };
+  const jSplit = generateDoubleEntryJournalForOrder(splitOrder, 7);
+  assert.equal(jSplit.totalDebit, jSplit.totalCredit);
+  assert.ok(jSplit.lines.some((l) => l.accountCode === '1101' && l.debit === '40000.00'));
+  assert.ok(jSplit.lines.some((l) => l.accountCode === '1102' && l.debit === '59580.00'));
+  assert.ok(jSplit.lines.some((l) => l.accountCode === '6102' && l.debit === '420.00'));
 });
 
 test('Order State Machine, Tiered Pricing, Shipping Quotes & WhatsApp Template Renderer', () => {

@@ -202,7 +202,7 @@ model ProductVariant {
   barcode              String   @db.VarChar(64)
   factoryBarcode       String?  @map("factory_barcode") @db.VarChar(64)
   barcodeSource        String   @default("INTERNAL") @map("barcode_source") @db.VarChar(16)
-  imageUrl             String?  @map("image_url") @db.VarChar(500)
+  imageUrl             String?  @map("image_url") @db.Text
   isActive             Boolean  @default(true) @map("is_active")
   productName          String   @map("product_name") @db.VarChar(120)
   category             String   @db.VarChar(64)

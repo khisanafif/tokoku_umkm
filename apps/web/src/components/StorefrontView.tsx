@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Clock,
@@ -29,6 +29,7 @@ import {
 } from '@tokoku/shared/enums';
 import {
   decAdd,
+  decCompare,
   decMulInt,
   decPercent,
   decSub,
@@ -172,6 +173,27 @@ const STATUS_LABELS: Record<string, string> = {
   REFUNDED: 'Retur / Refund',
 };
 
+const CART_STORAGE_KEY = 'tokoku_storefront_cart_v1';
+
+function loadSavedCart(): CartItem[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(CART_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (i): i is CartItem =>
+        Boolean(i) &&
+        typeof i.variantId === 'string' &&
+        typeof i.qty === 'number' &&
+        i.qty > 0
+    );
+  } catch {
+    return [];
+  }
+}
+
 export function StorefrontView({
   branches,
   variants,
@@ -190,6 +212,7 @@ export function StorefrontView({
 }: StorefrontViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
+  const [sortBy, setSortBy] = useState<'DEFAULT' | 'PRICE_ASC' | 'PRICE_DESC'>('DEFAULT');
   const [priceTier, setPriceTier] = useState<PriceTierType>(PriceTierType.RETAIL);
   const activeBranches = useMemo(() => branches.filter((b) => b.isActive), [branches]);
   const [selectedBranchId, setSelectedBranchId] = useState<string>(
@@ -200,9 +223,10 @@ export function StorefrontView({
   );
   const [gpsBusy, setGpsBusy] = useState(false);
   const [manualDistanceKm, setManualDistanceKm] = useState<string>('3');
-  const [cart, setCart] = useState<CartItem[]>([]);
+  const [cart, setCart] = useState<CartItem[]>(() => loadSavedCart());
   const [customerName, setCustomerName] = useState('');
   const [customerWhatsapp, setCustomerWhatsapp] = useState('');
+  const lastAutofilledProfileRef = useRef<string | null>(null);
   const [shippingAddress, setShippingAddress] = useState('');
   const [buyerNote, setBuyerNote] = useState('');
   const [deliveryMethod, setDeliveryMethod] = useState<DeliveryMethod>('STORE_COURIER');
@@ -230,29 +254,36 @@ export function StorefrontView({
     isPreorder: boolean;
   } | null>(null);
   const [copiedBank, setCopiedBank] = useState(false);
+  const [copiedOrderCode, setCopiedOrderCode] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [receiptOrder, setReceiptOrder] = useState<OrderItemRecord | null>(null);
 
+  // Persist cart in localStorage so mobile refresh never wipes buyer's items
   useEffect(() => {
-    if (customerUser?.displayName && !customerName) {
-      setCustomerName(customerUser.displayName);
+    if (typeof window === 'undefined') return;
+    try {
+      window.localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(cart));
+    } catch {
+      // ignore storage quota errors
     }
-    if (customerUser?.whatsapp && !customerWhatsapp) {
-      setCustomerWhatsapp(customerUser.whatsapp);
-    }
-  }, [customerUser, customerName, customerWhatsapp]);
+  }, [cart]);
 
-  const totalCartItems = useMemo(
-    () => cart.reduce((acc, item) => acc + item.qty, 0),
-    [cart]
-  );
-
+  // Autofill recipient details only when customer profile logs in / switches (never fights manual edits)
   useEffect(() => {
-    onCartCountChange?.(totalCartItems);
-    if (totalCartItems === 0) {
-      setCartIdempotencyKey(createCartIdempotencyKey());
+    const profileKey = customerUser?.email || customerUser?.displayName || null;
+    if (!profileKey) {
+      lastAutofilledProfileRef.current = null;
+      return;
     }
-  }, [totalCartItems, onCartCountChange]);
+    if (lastAutofilledProfileRef.current === profileKey) return;
+    lastAutofilledProfileRef.current = profileKey;
+    if (customerUser?.displayName) {
+      setCustomerName((prev) => (prev.trim() ? prev : customerUser.displayName || ''));
+    }
+    if (customerUser?.whatsapp) {
+      setCustomerWhatsapp((prev) => (prev.trim() ? prev : customerUser.whatsapp || ''));
+    }
+  }, [customerUser]);
 
   // Keep price tier synchronized with enabledPriceTiers
   useEffect(() => {
@@ -343,7 +374,7 @@ export function StorefrontView({
 
   const filteredVariants = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return variants.filter((v) => {
+    const list = variants.filter((v) => {
       if (v.isActive === false) return false;
       if (activeTab === 'PREORDER' && !v.isPreorder) return false;
       if (categoryFilter !== 'ALL' && v.category !== categoryFilter) return false;
@@ -357,12 +388,19 @@ export function StorefrontView({
       }
       return true;
     });
-  }, [variants, activeTab, categoryFilter, searchQuery]);
+    if (sortBy === 'PRICE_ASC') {
+      return [...list].sort((a, b) => Number(a.basePrice) - Number(b.basePrice));
+    }
+    if (sortBy === 'PRICE_DESC') {
+      return [...list].sort((a, b) => Number(b.basePrice) - Number(a.basePrice));
+    }
+    return list;
+  }, [variants, activeTab, categoryFilter, searchQuery, sortBy]);
 
   const cartDetails = useMemo(() => {
     return cart
       .map((c) => {
-        const variant = variants.find((v) => v.id === c.variantId);
+        const variant = variants.find((v) => v.id === c.variantId && v.isActive !== false);
         if (!variant) return null;
         const unitPrice = resolveUnitPrice(
           variant,
@@ -375,6 +413,27 @@ export function StorefrontView({
       })
       .filter((x): x is NonNullable<typeof x> => x !== null);
   }, [cart, variants, priceTier, storeSettings.enabledPriceTiers]);
+
+  // Auto-prune cart items whose product was deactivated or removed after catalog loads
+  useEffect(() => {
+    if (variants.length === 0 || cart.length === 0) return;
+    const validIds = new Set(variants.filter((v) => v.isActive !== false).map((v) => v.id));
+    if (cart.some((item) => !validIds.has(item.variantId))) {
+      setCart((prev) => prev.filter((item) => validIds.has(item.variantId)));
+    }
+  }, [variants, cart]);
+
+  const totalCartItems = useMemo(
+    () => cartDetails.reduce((acc, item) => acc + item.qty, 0),
+    [cartDetails]
+  );
+
+  useEffect(() => {
+    onCartCountChange?.(totalCartItems);
+    if (totalCartItems === 0) {
+      setCartIdempotencyKey(createCartIdempotencyKey());
+    }
+  }, [totalCartItems, onCartCountChange]);
 
   const hasPreorderInCart = cartDetails.some((c) => c.variant.isPreorder);
 
@@ -550,9 +609,13 @@ export function StorefrontView({
   };
 
   const buildAdminWhatsappHref = (variant: ProductVariantItem) => {
-    const cleanNumber = (activeFulfillmentBranch?.whatsappOfficialNo || '').replace(/[^\d]/g, '');
+    const cleanNumber = normalizeWaPhone(
+      activeFulfillmentBranch?.whatsappOfficialNo || storeSettings.storeWhatsapp || ''
+    );
     const msg = `Halo Admin ${activeFulfillmentBranch?.name ?? storeSettings.storeName}, saya ingin bertanya mengenai produk ${variant.productName} (${variant.variantName} · SKU: ${variant.sku}).`;
-    return `https://wa.me/${cleanNumber}?text=${encodeURIComponent(msg)}`;
+    return cleanNumber
+      ? `https://wa.me/${cleanNumber}?text=${encodeURIComponent(msg)}`
+      : `https://wa.me/?text=${encodeURIComponent(msg)}`;
   };
 
   const handleAddToCart = (variantId: string) => {
@@ -686,8 +749,19 @@ export function StorefrontView({
               <div className="flex items-start gap-3">
                 <CheckCircle2 className="w-5 h-5 text-teal-700 shrink-0 mt-0.5" />
                 <div className="text-sm text-teal-950">
-                  <div className="font-semibold">
-                    Pesanan {checkoutFeedback.orderCode} berhasil dibuat!
+                  <div className="flex flex-wrap items-center gap-2 font-semibold">
+                    <span>Pesanan {checkoutFeedback.orderCode} berhasil dibuat!</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(checkoutFeedback.orderCode);
+                        setCopiedOrderCode(true);
+                        window.setTimeout(() => setCopiedOrderCode(false), 2000);
+                      }}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium bg-white border border-teal-300 text-teal-900 hover:bg-teal-100 rounded"
+                    >
+                      {copiedOrderCode ? 'Tersalin!' : 'Salin Kode'}
+                    </button>
                   </div>
                   <p className="text-xs text-teal-800 mt-0.5">
                     Diproses oleh <strong>{checkoutFeedback.branchName}</strong> · Total{' '}
@@ -924,6 +998,55 @@ export function StorefrontView({
                       </button>
                     </div>
                   </div>
+
+                  {/* Persistent Payment Instructions & WA Confirmation for Unpaid Non-COD Orders */}
+                  {order.status === OrderStatus.PENDING &&
+                    order.deliveryMethod !== 'COD' &&
+                    (() => {
+                      const storeWa = normalizeWaPhone(
+                        storeSettings.storeWhatsapp ||
+                          branches.find((b) => b.id === order.branchId)?.whatsappOfficialNo ||
+                          ''
+                      );
+                      const confirmMsg = encodeURIComponent(
+                        `Halo ${storeSettings.storeName}, saya ingin mengonfirmasi pembayaran untuk pesanan *${order.orderCode}* a.n. ${order.customerName} sebesar *${formatIDR(order.remainingBalance)}*.`
+                      );
+                      const waUrl = storeWa
+                        ? `https://wa.me/${storeWa}?text=${confirmMsg}`
+                        : `https://wa.me/?text=${confirmMsg}`;
+                      return (
+                        <div className="bg-amber-50/70 border border-amber-200 rounded-lg p-3 space-y-2 text-xs">
+                          <div className="flex items-start gap-3">
+                            {storeSettings.qrisImageUrl && (
+                              <img
+                                src={storeSettings.qrisImageUrl}
+                                alt="QRIS Toko"
+                                className="w-16 h-16 object-contain rounded border border-amber-200 bg-white p-0.5 shrink-0"
+                              />
+                            )}
+                            <div className="space-y-1 flex-1 min-w-0">
+                              <div className="font-semibold text-amber-950">
+                                Menunggu Pembayaran · {formatIDR(order.remainingBalance)}
+                              </div>
+                              {storeSettings.bankAccountInfo && (
+                                <pre className="whitespace-pre-wrap font-mono text-[11px] text-amber-900 bg-white/80 rounded px-2 py-1 border border-amber-200/70">
+                                  {storeSettings.bankAccountInfo}
+                                </pre>
+                              )}
+                            </div>
+                          </div>
+                          <a
+                            href={waUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-md"
+                          >
+                            <MessageSquare className="w-3.5 h-3.5" />
+                            Kirim Bukti Bayar via WhatsApp
+                          </a>
+                        </div>
+                      );
+                    })()}
                 </div>
               ))}
             </div>
@@ -1057,7 +1180,11 @@ export function StorefrontView({
                       : 'bg-white border border-slate-200 text-slate-600 hover:border-teal-300 hover:text-teal-800'
                   }`}
                 >
-                  Semua ({activeTab === 'PREORDER' ? variants.filter((v) => v.isPreorder).length : variants.length})
+                  Semua (
+                  {activeTab === 'PREORDER'
+                    ? variants.filter((v) => v.isPreorder && v.isActive !== false).length
+                    : variants.filter((v) => v.isActive !== false).length}
+                  )
                 </button>
                 {categories.map((cat) => (
                   <button
@@ -1075,10 +1202,26 @@ export function StorefrontView({
                 ))}
               </div>
 
-              {(storeSettings.enabledPriceTiers.MEMBER ||
-                storeSettings.enabledPriceTiers.WHOLESALE) && (
-                <div className="flex items-center gap-3">
-                  <label className="inline-flex items-center gap-2 text-xs text-slate-600">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <label className="inline-flex items-center gap-1.5 text-xs text-slate-600">
+                  <span>Urutkan:</span>
+                  <select
+                    aria-label="Urutkan produk"
+                    value={sortBy}
+                    onChange={(e) =>
+                      setSortBy(e.target.value as 'DEFAULT' | 'PRICE_ASC' | 'PRICE_DESC')
+                    }
+                    className="px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg text-slate-900"
+                  >
+                    <option value="DEFAULT">Rekomendasi</option>
+                    <option value="PRICE_ASC">Harga Termurah</option>
+                    <option value="PRICE_DESC">Harga Termahal</option>
+                  </select>
+                </label>
+
+                {(storeSettings.enabledPriceTiers.MEMBER ||
+                  storeSettings.enabledPriceTiers.WHOLESALE) && (
+                  <label className="inline-flex items-center gap-1.5 text-xs text-slate-600">
                     <span>Tipe Harga:</span>
                     <select
                       aria-label="Pilih tipe harga"
@@ -1095,8 +1238,8 @@ export function StorefrontView({
                       )}
                     </select>
                   </label>
-                </div>
-              )}
+                )}
+              </div>
             </div>
 
             {/* Clean 3-Column Product Grid */}
@@ -1186,6 +1329,16 @@ export function StorefrontView({
                           };
 
                   const isSoldOut = variant.isPreorder ? poQuotaLeft <= 0 : availableQty <= 0;
+                  const altStockBranch =
+                    !variant.isPreorder && availableQty <= 0
+                      ? activeBranches.find((b) => {
+                          if (b.id === activeFulfillmentBranch.id) return false;
+                          const st = stocks.find(
+                            (s) => s.branchId === b.id && s.variantId === variant.id
+                          );
+                          return st && st.physicalQty - st.lockedQty > 0;
+                        })
+                      : undefined;
 
                   return (
                     <article
@@ -1221,26 +1374,51 @@ export function StorefrontView({
                                 Stok {activeFulfillmentBranch.city}:{' '}
                                 <strong className="text-slate-900 font-mono">{availableQty}</strong>
                               </span>
-                              <span className={availableQty > 0 ? 'text-emerald-700 font-medium' : 'text-rose-600'}>
-                                {availableQty > 0 ? 'Siap kirim' : 'Habis'}
-                              </span>
+                              {availableQty > 0 ? (
+                                <span className="text-emerald-700 font-medium">Siap kirim</span>
+                              ) : altStockBranch ? (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedBranchId(altStockBranch.id);
+                                    setGpsCoords(null);
+                                  }}
+                                  className="text-teal-700 hover:underline font-semibold"
+                                >
+                                  Ada di {altStockBranch.city} →
+                                </button>
+                              ) : (
+                                <span className="text-rose-600">Habis</span>
+                              )}
                             </>
                           )}
                         </div>
                       </div>
 
                       <div className="space-y-3 pt-3 border-t border-slate-100">
-                        <div className="flex items-baseline justify-between gap-2">
-                          <span className="text-[11px] font-medium text-slate-500">
-                            {priceTier === PriceTierType.MEMBER
-                              ? 'Harga Member'
-                              : priceTier === PriceTierType.WHOLESALE
-                                ? `Grosir (≥${variant.wholesaleMinQty} pcs)`
-                                : 'Harga'}
-                          </span>
-                          <span className="text-lg font-extrabold text-slate-900 font-mono tabular-nums whitespace-nowrap">
-                            {formatIDR(displayPrice)}
-                          </span>
+                        <div className="space-y-1">
+                          <div className="flex items-baseline justify-between gap-2">
+                            <span className="text-[11px] font-medium text-slate-500">
+                              {priceTier === PriceTierType.MEMBER
+                                ? 'Harga Member'
+                                : priceTier === PriceTierType.WHOLESALE
+                                  ? `Grosir (≥${variant.wholesaleMinQty} pcs)`
+                                  : 'Harga'}
+                            </span>
+                            <span className="text-lg font-extrabold text-slate-900 font-mono tabular-nums whitespace-nowrap">
+                              {formatIDR(displayPrice)}
+                            </span>
+                          </div>
+                          {priceTier === PriceTierType.RETAIL &&
+                            storeSettings.enabledPriceTiers.WHOLESALE &&
+                            decCompare(variant.wholesalePrice, variant.basePrice) < 0 && (
+                              <div className="text-[11px] text-teal-700 font-medium text-right">
+                                Hemat Grosir ≥{variant.wholesaleMinQty} pcs:{' '}
+                                <span className="font-mono font-semibold">
+                                  {formatIDR(variant.wholesalePrice)}
+                                </span>
+                              </div>
+                            )}
                         </div>
 
                         <div className="flex items-center gap-2">
@@ -1698,7 +1876,9 @@ export function StorefrontView({
                     ? 'Memproses Pesanan...'
                     : deliveryMethod === 'COD'
                       ? 'Buat Pesanan COD'
-                      : 'Bayar Sekarang'}
+                      : storeSettings.onlinePaymentVerification === 'MANUAL_PENDING'
+                        ? 'Buat Pesanan & Lihat Instruksi Bayar'
+                        : 'Bayar Sekarang'}
                 </button>
               </div>
             )}

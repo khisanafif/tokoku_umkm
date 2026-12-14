@@ -60,6 +60,7 @@ import type { StaffSessionInfo } from '../staffAuth';
 export interface CheckoutInput {
   idempotencyKey?: string;
   branchId: string;
+  channel?: SalesChannel;
   customerName: string;
   customerEmail?: string;
   customerWhatsapp: string;
@@ -69,8 +70,10 @@ export interface CheckoutInput {
   distanceKm?: number;
   manualShippingCost?: DecimalStr;
   shippingNote?: string;
+  discountTotal?: DecimalStr;
   paymentMethod: PaymentMethod;
   preorderPaymentOption?: PreOrderPaymentOption;
+  markPaidImmediately?: boolean;
   items: Array<{
     variantId: string;
     qty: number;
@@ -550,10 +553,39 @@ export class BusinessService {
 
       draft.variants.push(variant);
 
+      const nowIso = new Date().toISOString();
       const createdStocks: BranchStockItem[] = draft.branches.map((b, idx) => {
         const initQty = variant.isPreorder
           ? 0
           : Math.max(0, Math.trunc(input.initialStockByBranch?.[b.id] ?? 0));
+        if (initQty > 0) {
+          draft.movements.unshift({
+            id: `sm-init-${Date.now()}-${variant.sku}-${idx}`,
+            branchId: b.id,
+            sku: variant.sku,
+            productName: variant.productName,
+            movementType: 'ADJUSTMENT_IN',
+            qtyDelta: initQty,
+            qtyAfter: initQty,
+            unitCost: variant.defaultCostPrice,
+            notes: 'Stok awal produk baru',
+            createdAt: nowIso,
+          });
+          if (decCompare(variant.defaultCostPrice, '0.00') > 0) {
+            draft.journals.unshift(
+              generateInventoryAdjustmentJournal({
+                branchId: b.id,
+                branchName: b.name,
+                sku: variant.sku,
+                productName: variant.productName,
+                qtyDelta: initQty,
+                unitCost: variant.defaultCostPrice,
+                notes: 'Stok awal produk baru',
+                journalSequence: draft.journals.length + 1,
+              })
+            );
+          }
+        }
         return {
           branchId: b.id,
           variantId: variant.id,
@@ -571,12 +603,12 @@ export class BusinessService {
                     batchRef: `INIT-${variant.sku}`,
                     remainingQty: initQty,
                     unitCost: variant.defaultCostPrice,
-                    receivedAt: new Date().toISOString().slice(0, 10),
+                    receivedAt: nowIso.slice(0, 10),
                   },
                 ]
               : [],
           version: 1,
-          lastSyncedAt: new Date().toISOString(),
+          lastSyncedAt: nowIso,
         };
       });
       draft.stocks.push(...createdStocks);
@@ -771,7 +803,10 @@ export class BusinessService {
    * - Calculates optional tax from storeSettings & UMKM shipping (Pickup/COD/Store Courier + manual override)
    * - Generates immutable balanced Double-Entry GL journal
    */
-  checkoutOrder(input: CheckoutInput): {
+  checkoutOrder(
+    input: CheckoutInput,
+    staffSession?: StaffSessionInfo
+  ): {
     duplicate?: boolean;
     order: OrderItemRecord;
     journal: JournalEntryItem;
@@ -800,6 +835,9 @@ export class BusinessService {
       const branch = draft.branches.find((b) => b.id === input.branchId && b.isActive);
       if (!branch) {
         throw new Error('Cabang pengiriman tidak valid atau nonaktif.');
+      }
+      if (staffSession) {
+        assertBranchAccess(staffSession, branch.id);
       }
 
       const effectiveMethodCheck =
@@ -921,7 +959,11 @@ export class BusinessService {
 
       const itemsSubtotal = decSum(lineItems.map((l) => l.lineSubtotal));
       const totalCogs = decSum(lineItems.map((l) => l.lineCogs));
-      const discountTotal: DecimalStr = '0.00';
+      const discountTotal: DecimalStr =
+        staffSession && input.discountTotal ? decAdd(input.discountTotal, '0.00') : '0.00';
+      if (decCompare(discountTotal, '0.00') < 0 || decCompare(discountTotal, itemsSubtotal) > 0) {
+        throw new Error('Nominal diskon tidak valid.');
+      }
 
       const shipping = calculateUmkmShippingFee(
         input.deliveryMethod,
@@ -939,7 +981,9 @@ export class BusinessService {
       const orderType = isPurePreOrder ? OrderType.PRE_ORDER : OrderType.READY_STOCK;
 
       const requireManualPaymentVerification =
-        draft.storeSettings.onlinePaymentVerification === 'MANUAL_PENDING';
+        staffSession && input.markPaidImmediately !== undefined
+          ? !input.markPaidImmediately
+          : draft.storeSettings.onlinePaymentVerification === 'MANUAL_PENDING';
 
       let paidAmount: DecimalStr = grandTotal;
       let remainingBalance: DecimalStr = '0.00';
@@ -1014,7 +1058,7 @@ export class BusinessService {
         idempotencyKey: input.idempotencyKey,
         branchId: branch.id,
         branchName: branch.name,
-        channel: SalesChannel.ONLINE,
+        channel: staffSession && input.channel ? input.channel : SalesChannel.ONLINE,
         orderType,
         status,
         preorderPaymentOption: effectivePoOption,
@@ -1053,6 +1097,18 @@ export class BusinessService {
         draft.storeSettings.taxRatePercent
       );
       draft.journals.unshift(journal);
+
+      if (staffSession) {
+        appendAuditDraft(
+          draft,
+          actorFromSession(staffSession),
+          branch.id,
+          'MANUAL_ORDER_CREATED',
+          'Order',
+          order.orderCode,
+          `Pesanan manual (${order.channel}) ${order.orderCode} atas nama ${order.customerName} senilai Rp ${order.grandTotal} dibuat.`
+        );
+      }
 
       return {
         order,
@@ -1780,10 +1836,382 @@ export class BusinessService {
     });
   }
 
+  updateBranchStockMeta(
+    input: {
+      branchId: string;
+      variantId: string;
+      reorderPoint?: number;
+      binLocation?: string;
+    },
+    session: StaffSessionInfo
+  ): BranchStockItem {
+    return this.store.transaction((draft) => {
+      const branch = draft.branches.find((b) => b.id === input.branchId);
+      const variant = draft.variants.find((v) => v.id === input.variantId);
+      if (!branch || !variant) throw new Error('Cabang atau varian produk tidak ditemukan.');
+
+      let stock = draft.stocks.find(
+        (s) => s.branchId === branch.id && s.variantId === variant.id
+      );
+      if (!stock) {
+        stock = {
+          branchId: branch.id,
+          variantId: variant.id,
+          physicalQty: 0,
+          lockedQty: 0,
+          soldQtyCumulative: 0,
+          reorderPoint: 5,
+          binLocation: `${branch.code.slice(0, 3)}-R01`,
+          weightedAvgCost: variant.defaultCostPrice,
+          fifoBatches: [],
+          version: 1,
+          lastSyncedAt: new Date().toISOString(),
+        };
+        draft.stocks.push(stock);
+      }
+
+      if (input.reorderPoint !== undefined) {
+        if (!Number.isInteger(input.reorderPoint) || input.reorderPoint < 0 || input.reorderPoint > 100000) {
+          throw new Error('Batas stok minimum (reorder point) harus bilangan bulat 0 - 100.000.');
+        }
+        stock.reorderPoint = input.reorderPoint;
+      }
+      if (input.binLocation !== undefined) {
+        stock.binLocation = input.binLocation.trim().slice(0, 32) || stock.binLocation;
+      }
+      stock.version += 1;
+      stock.lastSyncedAt = new Date().toISOString();
+
+      appendAuditDraft(
+        draft,
+        actorFromSession(session),
+        branch.id,
+        'STOCK_META_UPDATED',
+        'BranchStock',
+        variant.sku,
+        `Aturan stok ${variant.sku} di ${branch.code} diperbarui (Min: ${stock.reorderPoint} pcs, Rak: ${stock.binLocation}).`
+      );
+      return stock;
+    });
+  }
+
+  bulkImportProducts(
+    rows: Array<{
+      sku?: string;
+      productName: string;
+      variantName?: string;
+      category?: string;
+      basePrice: DecimalStr;
+      memberPrice?: DecimalStr;
+      wholesalePrice?: DecimalStr;
+      wholesaleMinQty?: number;
+      defaultCostPrice: DecimalStr;
+      weightGrams?: number;
+      factoryBarcode?: string;
+      initialStock?: number;
+    }>,
+    session: StaffSessionInfo
+  ): {
+    createdCount: number;
+    skipped: Array<{ row: number; productName: string; reason: string }>;
+    createdVariants: ProductVariantItem[];
+  } {
+    return this.store.transaction((draft) => {
+      const createdVariants: ProductVariantItem[] = [];
+      const skipped: Array<{ row: number; productName: string; reason: string }> = [];
+      const primaryBranch = draft.branches.find((b) => b.isActive) ?? draft.branches[0];
+
+      rows.forEach((row, index) => {
+        const rowNum = index + 1;
+        const cleanName = row.productName?.trim() || '';
+        if (cleanName.length < 2) {
+          skipped.push({ row: rowNum, productName: cleanName || '(kosong)', reason: 'Nama produk minimal 2 karakter.' });
+          return;
+        }
+        if (decCompare(row.basePrice, '0.00') <= 0) {
+          skipped.push({ row: rowNum, productName: cleanName, reason: 'Harga eceran harus > 0.' });
+          return;
+        }
+
+        const sku =
+          row.sku?.trim().toUpperCase() ||
+          `${(cleanName.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6) || 'PRD')}-${String(draft.variants.length + 1).padStart(3, '0')}`;
+
+        if (draft.variants.some((v) => v.sku.toUpperCase() === sku)) {
+          skipped.push({ row: rowNum, productName: cleanName, reason: `SKU "${sku}" sudah terdaftar.` });
+          return;
+        }
+
+        const factoryBarcode = row.factoryBarcode?.trim() || undefined;
+        if (
+          factoryBarcode &&
+          draft.variants.some(
+            (v) =>
+              v.factoryBarcode?.trim().toLowerCase() === factoryBarcode.toLowerCase() ||
+              v.barcode?.trim().toLowerCase() === factoryBarcode.toLowerCase()
+          )
+        ) {
+          skipped.push({
+            row: rowNum,
+            productName: cleanName,
+            reason: `Barcode "${factoryBarcode}" sudah digunakan produk lain.`,
+          });
+          return;
+        }
+
+        const nextIdx = draft.variants.length + 1;
+        const stamp = Date.now();
+        const id = `var-${stamp}-${nextIdx}`;
+        const productId = `prod-${stamp}-${nextIdx}`;
+        let internalBarcode = generateInternalStoreBarcode(productId, sku);
+        let barcodeSalt = 0;
+        while (
+          draft.variants.some(
+            (v) =>
+              v.barcode?.trim().toLowerCase() === internalBarcode.toLowerCase() ||
+              v.factoryBarcode?.trim().toLowerCase() === internalBarcode.toLowerCase()
+          )
+        ) {
+          barcodeSalt += 1;
+          internalBarcode = generateInternalStoreBarcode(`${productId}-${barcodeSalt}`, sku);
+        }
+        const normalizedBase = decAdd(row.basePrice, '0.00');
+        const normalizedCost = decAdd(row.defaultCostPrice || '0.00', '0.00');
+
+        const variant: ProductVariantItem = {
+          id,
+          productId,
+          sku,
+          barcode: internalBarcode,
+          factoryBarcode,
+          barcodeSource: factoryBarcode ? 'FACTORY' : 'INTERNAL',
+          isActive: true,
+          productName: cleanName.slice(0, 120),
+          category: (row.category?.trim() || 'Umum').slice(0, 64),
+          variantName: (row.variantName?.trim() || 'Standar').slice(0, 80),
+          accentHex: '#0F766E',
+          basePrice: normalizedBase,
+          memberPrice: row.memberPrice ? decAdd(row.memberPrice, '0.00') : normalizedBase,
+          wholesalePrice: row.wholesalePrice ? decAdd(row.wholesalePrice, '0.00') : normalizedBase,
+          wholesaleMinQty: Math.max(1, Math.trunc(row.wholesaleMinQty || 5)),
+          defaultCostPrice: normalizedCost,
+          weightGrams: Math.max(1, Math.trunc(row.weightGrams || 500)),
+          lengthCm: 15,
+          widthCm: 15,
+          heightCm: 15,
+          isPreorder: false,
+        };
+
+        draft.variants.push(variant);
+        createdVariants.push(variant);
+
+        const initialQty = Math.max(0, Math.trunc(row.initialStock || 0));
+        const nowIso = new Date().toISOString();
+        for (let bIdx = 0; bIdx < draft.branches.length; bIdx += 1) {
+          const b = draft.branches[bIdx];
+          const qtyForBranch = primaryBranch && b.id === primaryBranch.id ? initialQty : 0;
+          draft.stocks.push({
+            branchId: b.id,
+            variantId: variant.id,
+            physicalQty: qtyForBranch,
+            lockedQty: 0,
+            soldQtyCumulative: 0,
+            reorderPoint: 5,
+            binLocation: `${b.code.slice(0, 3)}-R${String(nextIdx + bIdx).padStart(2, '0')}`,
+            weightedAvgCost: normalizedCost,
+            fifoBatches:
+              qtyForBranch > 0
+                ? [
+                    {
+                      id: `fb-imp-${variant.id}-${b.id}`,
+                      batchRef: `IMP-${sku}`,
+                      remainingQty: qtyForBranch,
+                      unitCost: normalizedCost,
+                      receivedAt: nowIso.slice(0, 10),
+                    },
+                  ]
+                : [],
+            version: 1,
+            lastSyncedAt: nowIso,
+          });
+          if (qtyForBranch > 0) {
+            draft.movements.unshift({
+              id: `sm-imp-${stamp}-${nextIdx}-${bIdx}`,
+              branchId: b.id,
+              sku: variant.sku,
+              productName: variant.productName,
+              movementType: 'ADJUSTMENT_IN',
+              qtyDelta: qtyForBranch,
+              qtyAfter: qtyForBranch,
+              unitCost: normalizedCost,
+              notes: 'Stok awal impor CSV',
+              createdAt: nowIso,
+            });
+            if (decCompare(normalizedCost, '0.00') > 0) {
+              draft.journals.unshift(
+                generateInventoryAdjustmentJournal({
+                  branchId: b.id,
+                  branchName: b.name,
+                  sku: variant.sku,
+                  productName: variant.productName,
+                  qtyDelta: qtyForBranch,
+                  unitCost: normalizedCost,
+                  notes: 'Stok awal impor CSV',
+                  journalSequence: draft.journals.length + 1,
+                })
+              );
+            }
+          }
+        }
+      });
+
+      if (createdVariants.length > 0) {
+        appendAuditDraft(
+          draft,
+          actorFromSession(session),
+          'ALL',
+          'PRODUCT_BULK_IMPORT',
+          'ProductVariant',
+          `CSV-${createdVariants.length}`,
+          `Impor massal CSV berhasil menambahkan ${createdVariants.length} produk baru (${skipped.length} dilewati).`
+        );
+      }
+
+      return {
+        createdCount: createdVariants.length,
+        skipped,
+        createdVariants,
+      };
+    });
+  }
+
+  exportStoreBackup() {
+    const snap = this.store.getSnapshot();
+    return {
+      exportedAt: new Date().toISOString(),
+      schemaVersion: snap.schemaVersion,
+      storeSettings: snap.storeSettings,
+      branches: snap.branches,
+      variants: snap.variants,
+      stocks: snap.stocks,
+      movements: snap.movements,
+      orders: snap.orders,
+      shifts: snap.shifts,
+      journals: snap.journals,
+      templates: snap.templates,
+      inquiries: snap.inquiries,
+      auditLogs: snap.auditLogs,
+      staffAccounts: snap.staffAccounts.map((acc) => ({
+        id: acc.id,
+        username: acc.username,
+        fullName: acc.fullName,
+        role: acc.role,
+        branchId: acc.branchId,
+        whatsappNumber: acc.whatsappNumber,
+        status: acc.status,
+        createdAt: acc.createdAt,
+      })),
+    };
+  }
+
+  /**
+   * Restores store operational data from an exported JSON backup while preserving
+   * staff password hashes and revoked tokens so admins are never locked out.
+   */
+  restoreStoreBackup(
+    backup: {
+      storeSettings: StoreSettings;
+      branches: BranchItem[];
+      variants: ProductVariantItem[];
+      stocks: BranchStockItem[];
+      movements?: StockMovementItem[];
+      orders?: OrderItemRecord[];
+      shifts?: PosShiftItem[];
+      journals?: JournalEntryItem[];
+      templates?: MessageTemplateItem[];
+      inquiries?: StockInquiryItem[];
+      auditLogs?: AuditLogItem[];
+    },
+    session: StaffSessionInfo
+  ): {
+    restoredBranches: number;
+    restoredVariants: number;
+    restoredOrders: number;
+    restoredJournals: number;
+  } {
+    return this.store.transaction((draft) => {
+      if (!Array.isArray(backup.branches) || backup.branches.length === 0) {
+        throw new Error('File backup tidak valid: minimal harus berisi 1 cabang toko.');
+      }
+      if (!backup.storeSettings || typeof backup.storeSettings.storeName !== 'string') {
+        throw new Error('File backup tidak valid: pengaturan toko (storeSettings) tidak ditemukan.');
+      }
+
+      const validBranchIds = new Set(backup.branches.map((b) => b.id));
+      const fallbackBranchId =
+        backup.branches.find((b) => b.isActive)?.id ?? backup.branches[0].id;
+
+      draft.storeSettings = {
+        ...draft.storeSettings,
+        ...backup.storeSettings,
+        enabledPaymentMethods: {
+          ...draft.storeSettings.enabledPaymentMethods,
+          ...(backup.storeSettings.enabledPaymentMethods ?? {}),
+        },
+        enabledPriceTiers: {
+          ...draft.storeSettings.enabledPriceTiers,
+          ...(backup.storeSettings.enabledPriceTiers ?? {}),
+        },
+        updatedAt: new Date().toISOString(),
+      };
+      draft.branches = backup.branches;
+      draft.variants = Array.isArray(backup.variants) ? backup.variants : [];
+      draft.stocks = Array.isArray(backup.stocks) ? backup.stocks : [];
+      draft.movements = Array.isArray(backup.movements) ? backup.movements : [];
+      draft.orders = Array.isArray(backup.orders) ? backup.orders : [];
+      draft.shifts = Array.isArray(backup.shifts) ? backup.shifts : [];
+      draft.journals = Array.isArray(backup.journals) ? backup.journals : [];
+      if (Array.isArray(backup.templates) && backup.templates.length > 0) {
+        draft.templates = backup.templates;
+      }
+      draft.inquiries = Array.isArray(backup.inquiries) ? backup.inquiries : [];
+      draft.auditLogs = Array.isArray(backup.auditLogs) ? backup.auditLogs : [];
+      draft.syncedOfflineTxIds = draft.orders
+        .map((o) => o.offlineClientTxId)
+        .filter((id): id is string => Boolean(id));
+
+      // Keep staff password hashes intact; re-scope non-Admin staff if their previous branch disappeared
+      draft.staffAccounts = draft.staffAccounts.map((acc) => {
+        if (acc.role === 'ADMIN' || acc.branchId === 'ALL' || validBranchIds.has(acc.branchId)) {
+          return acc;
+        }
+        return { ...acc, branchId: fallbackBranchId };
+      });
+
+      appendAuditDraft(
+        draft,
+        actorFromSession(session),
+        'ALL',
+        'STORE_BACKUP_RESTORED',
+        'StoreBackup',
+        draft.storeSettings.storeName,
+        `Backup data dipulihkan (${draft.branches.length} cabang, ${draft.variants.length} produk, ${draft.orders.length} pesanan, ${draft.journals.length} jurnal).`
+      );
+
+      return {
+        restoredBranches: draft.branches.length,
+        restoredVariants: draft.variants.length,
+        restoredOrders: draft.orders.length,
+        restoredJournals: draft.journals.length,
+      };
+    });
+  }
+
   advanceOrderStatus(
     orderId: string,
     nextStatus: OrderStatus,
-    session: StaffSessionInfo
+    session: StaffSessionInfo,
+    options?: { courierName?: string; awbNumber?: string }
   ): { order: OrderItemRecord; journal?: JournalEntryItem } {
     return this.store.transaction((draft) => {
       const order = draft.orders.find((o) => o.id === orderId);
@@ -1793,8 +2221,15 @@ export class BusinessService {
         throw new Error(`Status pesanan tidak dapat diubah dari ${order.status} ke ${nextStatus}.`);
       }
       order.status = nextStatus;
-      if (nextStatus === OrderStatus.SHIPPED && !order.awbNumber) {
-        order.awbNumber = `KRM-${order.branchId.slice(3, 6).toUpperCase()}-${String(Math.floor(100000 + Math.random() * 899999))}`;
+      if (nextStatus === OrderStatus.SHIPPED) {
+        if (options?.courierName?.trim()) {
+          order.courierName = options.courierName.trim().slice(0, 80);
+        }
+        if (options?.awbNumber?.trim()) {
+          order.awbNumber = options.awbNumber.trim().slice(0, 64);
+        } else if (!order.awbNumber) {
+          order.awbNumber = `KRM-${order.branchId.slice(3, 6).toUpperCase()}-${String(Math.floor(100000 + Math.random() * 899999))}`;
+        }
       }
 
       let recognitionJournal: JournalEntryItem | undefined;
@@ -1922,10 +2357,22 @@ export class BusinessService {
         order.status = OrderStatus.PAID;
       }
 
+      // Compute exact open receivable (COA 1103) booked for this order in POSTED journals.
+      // Ensures multi-step payments on MANUAL_PENDING Pre-Orders always clear 1103 without double-crediting 2103.
+      let openReceivable1103: DecimalStr = '0.00';
+      for (const jrn of draft.journals) {
+        if (jrn.referenceId !== order.orderCode || jrn.status !== JournalStatus.POSTED) continue;
+        for (const line of jrn.lines) {
+          if (line.accountCode === '1103') {
+            openReceivable1103 = decAdd(openReceivable1103, decSub(line.debit, line.credit));
+          }
+        }
+      }
+
       const isPurePreOrderUnrecognized =
         order.orderType === OrderType.PRE_ORDER &&
         !order.poRevenueRecognized &&
-        !wasPendingBeforeConfirm &&
+        decCompare(openReceivable1103, '0.00') <= 0 &&
         order.deliveryMethod !== 'COD';
 
       const journal = generatePaymentSettlementJournal({

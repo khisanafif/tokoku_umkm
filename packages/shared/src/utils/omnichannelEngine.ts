@@ -480,10 +480,77 @@ export function generateDoubleEntryJournalForOrder(
 ): JournalEntryItem {
   const journalNumber = `JRN-${order.branchId.slice(0, 4).toUpperCase()}-${String(journalSequence).padStart(4, '0')}`;
   const lines: JournalLineItem[] = [];
-  const isCashOnly =
-    order.payments.length > 0 && order.payments.every((p) => p.method === PaymentMethod.CASH);
-  const cashOrGatewayCode = isCashOnly ? '1101' : '1102';
-  const cashOrGatewayName = isCashOnly ? 'Kas Laci Cabang (POS)' : 'Piutang Payment Gateway / Bank';
+  const hasCashPayment = order.payments.some(
+    (p) => p.method === PaymentMethod.CASH && decCompare(p.amount, '0.00') > 0
+  );
+  const rawNonCashPaid = decSum(
+    order.payments.filter((p) => p.method !== PaymentMethod.CASH).map((p) => p.amount)
+  );
+  const isCashOnly = hasCashPayment && decCompare(rawNonCashPaid, '0.00') === 0;
+  const isSplitCashAndNonCash = hasCashPayment && decCompare(rawNonCashPaid, '0.00') > 0;
+
+  const pushReceiptLines = (cashMemo: string, bankMemo: string, shortfallMemo: string) => {
+    if (decCompare(order.paidAmount, '0.00') <= 0) return;
+    if (isSplitCashAndNonCash) {
+      const effectiveNonCash =
+        decCompare(rawNonCashPaid, order.paidAmount) > 0 ? order.paidAmount : rawNonCashPaid;
+      const effectiveCash = decSub(order.paidAmount, effectiveNonCash);
+      const netNonCash = decSub(effectiveNonCash, order.gatewayAdminFee);
+      if (decCompare(effectiveCash, '0.00') > 0) {
+        lines.push({
+          accountCode: '1101',
+          accountName: 'Kas Laci Cabang (POS)',
+          accountType: AccountType.ASSET,
+          debit: effectiveCash,
+          credit: '0.00',
+          memo: cashMemo,
+        });
+      }
+      if (decCompare(netNonCash, '0.00') > 0) {
+        lines.push({
+          accountCode: '1102',
+          accountName: 'Piutang Payment Gateway / Bank',
+          accountType: AccountType.ASSET,
+          debit: netNonCash,
+          credit: '0.00',
+          memo: bankMemo,
+        });
+      } else if (decCompare(netNonCash, '0.00') < 0) {
+        lines.push({
+          accountCode: '1102',
+          accountName: 'Piutang Payment Gateway / Bank',
+          accountType: AccountType.ASSET,
+          debit: '0.00',
+          credit: decSub('0.00', netNonCash),
+          memo: shortfallMemo,
+        });
+      }
+      return;
+    }
+
+    const code = isCashOnly ? '1101' : '1102';
+    const name = isCashOnly ? 'Kas Laci Cabang (POS)' : 'Piutang Payment Gateway / Bank';
+    const netReceived = decSub(order.paidAmount, order.gatewayAdminFee);
+    if (decCompare(netReceived, '0.00') > 0) {
+      lines.push({
+        accountCode: code,
+        accountName: name,
+        accountType: AccountType.ASSET,
+        debit: netReceived,
+        credit: '0.00',
+        memo: isCashOnly ? cashMemo : bankMemo,
+      });
+    } else if (decCompare(netReceived, '0.00') < 0) {
+      lines.push({
+        accountCode: code,
+        accountName: name,
+        accountType: AccountType.ASSET,
+        debit: '0.00',
+        credit: decSub('0.00', netReceived),
+        memo: shortfallMemo,
+      });
+    }
+  };
 
   const hasReadyLines = order.items.some((i) => !i.isPreorder);
   const hasPreorderLines = order.items.some((i) => Boolean(i.isPreorder));
@@ -491,17 +558,11 @@ export function generateDoubleEntryJournalForOrder(
 
   if (isPurePreOrder) {
     // Pure Pre-Order: book received payment as Unearned Revenue (2103); if COD unpaid, book Piutang COD (1103)
-    const netReceived = decSub(order.paidAmount, order.gatewayAdminFee);
-    if (decCompare(netReceived, '0.00') > 0) {
-      lines.push({
-        accountCode: cashOrGatewayCode,
-        accountName: cashOrGatewayName,
-        accountType: AccountType.ASSET,
-        debit: netReceived,
-        credit: '0.00',
-        memo: `Penerimaan pembayaran PO ${order.orderCode}`,
-      });
-    }
+    pushReceiptLines(
+      `Penerimaan tunai PO ${order.orderCode}`,
+      `Penerimaan pembayaran PO ${order.orderCode}`,
+      `Selisih biaya gateway melebihi nominal PO ${order.orderCode}`
+    );
     if (decCompare(order.gatewayAdminFee, '0.00') > 0) {
       lines.push({
         accountCode: '6102',
@@ -543,17 +604,11 @@ export function generateDoubleEntryJournalForOrder(
   } else {
     // Ready-Stock or Mixed (Ready-Stock + Pre-Order) Order
     // Debit side: Net Cash/Gateway received + Gateway Fee + Piutang COD/Sisa (remainingBalance)
-    const netCash = decSub(order.paidAmount, order.gatewayAdminFee);
-    if (decCompare(netCash, '0.00') > 0) {
-      lines.push({
-        accountCode: cashOrGatewayCode,
-        accountName: cashOrGatewayName,
-        accountType: AccountType.ASSET,
-        debit: netCash,
-        credit: '0.00',
-        memo: `Penerimaan bersih ${order.channel} ${order.orderCode}`,
-      });
-    }
+    pushReceiptLines(
+      `Penerimaan tunai ${order.channel} ${order.orderCode}`,
+      `Penerimaan bersih ${order.channel} ${order.orderCode}`,
+      `Selisih biaya gateway melebihi pembayaran ${order.orderCode}`
+    );
 
     if (decCompare(order.gatewayAdminFee, '0.00') > 0) {
       lines.push({
@@ -588,7 +643,11 @@ export function generateDoubleEntryJournalForOrder(
       const preorderSubtotal = decSum(
         order.items.filter((i) => Boolean(i.isPreorder)).map((i) => i.lineSubtotal)
       );
-      const netReadyRevenue = decSub(readySubtotal, order.discountTotal);
+      const discountOnReady =
+        decCompare(order.discountTotal, readySubtotal) > 0 ? readySubtotal : order.discountTotal;
+      const discountOnPreorder = decSub(order.discountTotal, discountOnReady);
+      const netReadyRevenue = decSub(readySubtotal, discountOnReady);
+      const netPreorderRevenue = decSub(preorderSubtotal, discountOnPreorder);
 
       if (decCompare(netReadyRevenue, '0.00') > 0) {
         lines.push({
@@ -600,26 +659,28 @@ export function generateDoubleEntryJournalForOrder(
           memo: `Penjualan item Ready-Stock ${order.orderCode}`,
         });
       }
-      if (decCompare(preorderSubtotal, '0.00') > 0) {
+      if (decCompare(netPreorderRevenue, '0.00') > 0) {
         lines.push({
           accountCode: '2103',
           accountName: 'Pendapatan Diterima Dimuka (Pre-Order)',
           accountType: AccountType.LIABILITY,
           debit: '0.00',
-          credit: preorderSubtotal,
+          credit: netPreorderRevenue,
           memo: `Porsi Pre-Order pada pesanan campuran ${order.orderCode}`,
         });
       }
     } else {
       const netSalesRevenue = decSub(order.itemsSubtotal, order.discountTotal);
-      lines.push({
-        accountCode: '4101',
-        accountName: 'Pendapatan Penjualan',
-        accountType: AccountType.REVENUE,
-        debit: '0.00',
-        credit: netSalesRevenue,
-        memo: `Penjualan Ready-Stock ${order.orderCode}`,
-      });
+      if (decCompare(netSalesRevenue, '0.00') > 0) {
+        lines.push({
+          accountCode: '4101',
+          accountName: 'Pendapatan Penjualan',
+          accountType: AccountType.REVENUE,
+          debit: '0.00',
+          credit: netSalesRevenue,
+          memo: `Penjualan Ready-Stock ${order.orderCode}`,
+        });
+      }
     }
 
     // Only emit Tax Liability (2102) when taxTotal > 0 (i.e. taxEnabled === true)
@@ -797,6 +858,15 @@ export function generatePaymentSettlementJournal(params: {
       debit: netCash,
       credit: '0.00',
       memo: `Pelunasan ${paymentMethod} pesanan ${order.orderCode}`,
+    });
+  } else if (decCompare(netCash, '0.00') < 0) {
+    lines.push({
+      accountCode: cashCode,
+      accountName: cashName,
+      accountType: AccountType.ASSET,
+      debit: '0.00',
+      credit: decSub('0.00', netCash),
+      memo: `Selisih biaya gateway pelunasan ${order.orderCode}`,
     });
   }
   if (decCompare(gatewayFee, '0.00') > 0) {

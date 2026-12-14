@@ -9,6 +9,7 @@ import {
   buildJournalCsv,
   buildTrialBalance,
   buildTrialBalanceCsv,
+  filterItemsByDateRange,
 } from './financialReports';
 
 const SAMPLE_JOURNALS: JournalEntryItem[] = [
@@ -192,4 +193,88 @@ test('CSV export helpers produce properly formatted headers, COA 6102/5102 label
   const jvCsv = buildJournalCsv([...SAMPLE_JOURNALS, lossJournal]);
   assert.ok(jvCsv.includes("'+Opname Susut"));
   assert.ok(jvCsv.includes("'@formula-memo"));
+});
+
+test('buildIncomeStatement separates operatingExpense (6101) and filterItemsByDateRange scopes records accurately', () => {
+  const opExpJournal: JournalEntryItem = {
+    id: 'j-opex',
+    journalNumber: 'JV-0004',
+    branchId: 'br-jkt-01',
+    branchName: 'Cabang Jakarta Pusat',
+    referenceType: 'OPERATING_EXPENSE',
+    referenceId: 'EXP-1',
+    status: JournalStatus.POSTED,
+    description: 'Listrik toko',
+    totalDebit: '150000.00',
+    totalCredit: '150000.00',
+    entryDate: '2026-12-14T08:00:00.000Z',
+    lines: [
+      {
+        accountCode: '6101',
+        accountName: 'Beban Operasional (Listrik & Air)',
+        accountType: AccountType.EXPENSE,
+        debit: '150000.00',
+        credit: '0.00',
+        memo: 'Token listrik',
+      },
+      {
+        accountCode: '1101',
+        accountName: 'Kas Cabang (Tunai)',
+        accountType: AccountType.ASSET,
+        debit: '0.00',
+        credit: '150000.00',
+        memo: 'Bayar tunai',
+      },
+    ],
+  };
+
+  const pl = buildIncomeStatement([...SAMPLE_JOURNALS, opExpJournal]);
+  assert.equal(pl.operatingExpense, '150000.00');
+  assert.equal(pl.otherExpense, '0.00');
+  assert.equal(pl.totalOperatingExpense, '157000.00');
+  assert.equal(pl.netProfit, '253000.00');
+
+  const plCsv = buildIncomeStatementCsv(pl, 'Semua Cabang');
+  assert.ok(plCsv.includes('Beban Operasional Toko (6101),150000.00'));
+
+  const now = new Date(2026, 11, 14, 15, 0, 0);
+  const items = [
+    { id: 'today', date: new Date(2026, 11, 14, 9, 0, 0).toISOString() },
+    { id: '3days', date: new Date(2026, 11, 11, 9, 0, 0).toISOString() },
+    { id: 'lastMonth', date: new Date(2026, 10, 25, 9, 0, 0).toISOString() },
+  ];
+  assert.deepEqual(
+    filterItemsByDateRange(items, (x) => x.date, 'TODAY', now).map((x) => x.id),
+    ['today']
+  );
+  assert.deepEqual(
+    filterItemsByDateRange(items, (x) => x.date, '7D', now).map((x) => x.id),
+    ['today', '3days']
+  );
+  assert.deepEqual(
+    filterItemsByDateRange(items, (x) => x.date, 'THIS_MONTH', now).map((x) => x.id),
+    ['today', '3days']
+  );
+  assert.deepEqual(
+    filterItemsByDateRange(items, (x) => x.date, 'ALL', now).map((x) => x.id),
+    ['today', '3days', 'lastMonth']
+  );
+  assert.deepEqual(
+    filterItemsByDateRange(items, (x) => x.date, 'LAST_MONTH', now).map((x) => x.id),
+    ['lastMonth']
+  );
+  assert.deepEqual(
+    filterItemsByDateRange(items, (x) => x.date, 'CUSTOM', now, {
+      startDate: '2026-12-10',
+      endDate: '2026-12-12',
+    }).map((x) => x.id),
+    ['3days']
+  );
+
+  // Verify margin percentages and cashDrawer vs bankAndGateway split
+  assert.equal(pl.grossMarginPercent > 0, true);
+  assert.equal(pl.netMarginPercent > 0, true);
+  const bs = buildBalanceSheetSummary([...SAMPLE_JOURNALS, opExpJournal]);
+  assert.equal(bs.cashDrawer, '150000.00');
+  assert.ok(Number(bs.bankAndGateway) > 0);
 });

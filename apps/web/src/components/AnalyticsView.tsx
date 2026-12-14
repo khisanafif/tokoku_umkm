@@ -1,5 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Area,
+  AreaChart,
   Bar,
   BarChart,
   CartesianGrid,
@@ -9,18 +11,41 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { Download, ExternalLink, Search, Sparkles } from 'lucide-react';
-import { formatIDR } from '@tokoku/shared/decimal';
+import {
+  ArrowRight,
+  Calendar,
+  Check,
+  CheckCircle2,
+  Circle,
+  Copy,
+  CreditCard,
+  Download,
+  ExternalLink,
+  Search,
+  Sparkles,
+  TrendingUp,
+} from 'lucide-react';
+import { decCompare, formatIDR } from '@tokoku/shared/decimal';
 import {
   buildOrdersExportCsv,
   computeBranchComparison,
   computeConsolidatedMetrics,
+  computeDailySalesTrend,
+  computePaymentMethodBreakdown,
+  computeProductProfitability,
 } from '@tokoku/shared/analytics';
+import {
+  buildIncomeStatement,
+  filterItemsByDateRange,
+  type DateRangePreset,
+} from '@tokoku/shared/financial';
 import type {
   BranchItem,
   BranchStockItem,
+  JournalEntryItem,
   OrderItemRecord,
   ProductVariantItem,
+  StoreSettings,
 } from '@tokoku/shared/types';
 import { apiUrl } from '../lib/apiClient';
 
@@ -29,18 +54,41 @@ interface AnalyticsViewProps {
   branches: BranchItem[];
   selectedBranchId: string;
   orders: OrderItemRecord[];
+  journals?: JournalEntryItem[];
   stocks: BranchStockItem[];
   variants: ProductVariantItem[];
+  storeSettings?: StoreSettings;
+  onNavigateSection?: (section: 'inventory' | 'settings' | 'pos' | 'whatsapp' | 'accounting') => void;
 }
+
+const ANALYTICS_DATE_PRESETS: Array<{ id: DateRangePreset; label: string }> = [
+  { id: 'ALL', label: 'Semua' },
+  { id: 'TODAY', label: 'Hari Ini' },
+  { id: '7D', label: '7 Hari' },
+  { id: 'THIS_MONTH', label: 'Bulan Ini' },
+  { id: 'LAST_MONTH', label: 'Bulan Lalu' },
+  { id: '30D', label: '30 Hari' },
+  { id: 'CUSTOM', label: 'Pilih Tanggal' },
+];
 
 export function AnalyticsView({
   staffToken,
   branches,
   selectedBranchId,
   orders,
+  journals = [],
   stocks,
   variants,
+  storeSettings,
+  onNavigateSection,
 }: AnalyticsViewProps) {
+  const [dateRange, setDateRange] = useState<DateRangePreset>('ALL');
+  const [customStartDate, setCustomStartDate] = useState('');
+  const [customEndDate, setCustomEndDate] = useState('');
+  const [chartMode, setChartMode] = useState<'DAILY' | 'BRANCH'>(
+    branches.length > 1 ? 'DAILY' : 'DAILY'
+  );
+  const [copiedStoreUrl, setCopiedStoreUrl] = useState(false);
   const [searchQuery, setSearchQuery] = useState(
     'Strategi promosi UMKM dan perbandingan ongkir kurir lokal Indonesia'
   );
@@ -55,10 +103,29 @@ export function AnalyticsView({
   const [opsLoading, setOpsLoading] = useState(false);
   const [opsError, setOpsError] = useState<string | null>(null);
 
+  const customDateObj = useMemo(
+    () => ({ startDate: customStartDate || undefined, endDate: customEndDate || undefined }),
+    [customStartDate, customEndDate]
+  );
+
+  const dateFilteredOrders = useMemo(
+    () =>
+      filterItemsByDateRange(orders, (o) => o.createdAt, dateRange, new Date(), customDateObj),
+    [orders, dateRange, customDateObj]
+  );
+
   const scopedOrders = useMemo(() => {
-    if (selectedBranchId === 'ALL') return orders;
-    return orders.filter((o) => o.branchId === selectedBranchId);
-  }, [orders, selectedBranchId]);
+    if (selectedBranchId === 'ALL') return dateFilteredOrders;
+    return dateFilteredOrders.filter((o) => o.branchId === selectedBranchId);
+  }, [dateFilteredOrders, selectedBranchId]);
+
+  const scopedJournals = useMemo(() => {
+    const byBranch =
+      selectedBranchId === 'ALL'
+        ? journals
+        : journals.filter((j) => j.branchId === selectedBranchId);
+    return filterItemsByDateRange(byBranch, (j) => j.entryDate, dateRange, new Date(), customDateObj);
+  }, [journals, selectedBranchId, dateRange, customDateObj]);
 
   const scopedStocks = useMemo(() => {
     if (selectedBranchId === 'ALL') return stocks;
@@ -66,11 +133,56 @@ export function AnalyticsView({
   }, [stocks, selectedBranchId]);
 
   const metrics = useMemo(() => computeConsolidatedMetrics(scopedOrders), [scopedOrders]);
+  const incomeStatement = useMemo(() => buildIncomeStatement(scopedJournals), [scopedJournals]);
+  const dailyTrendData = useMemo(() => computeDailySalesTrend(scopedOrders), [scopedOrders]);
+  const paymentBreakdown = useMemo(
+    () => computePaymentMethodBreakdown(scopedOrders),
+    [scopedOrders]
+  );
+
+  const stockMapByVariant = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const s of scopedStocks) {
+      m.set(s.variantId, (m.get(s.variantId) ?? 0) + s.physicalQty);
+    }
+    return m;
+  }, [scopedStocks]);
+
+  const productProfitability = useMemo(
+    () => computeProductProfitability(scopedOrders, variants, stockMapByVariant),
+    [scopedOrders, variants, stockMapByVariant]
+  );
 
   const branchComparisonData = useMemo(
-    () => computeBranchComparison(branches, orders),
-    [branches, orders]
+    () => computeBranchComparison(branches, dateFilteredOrders),
+    [branches, dateFilteredOrders]
   );
+
+  const setupChecklist = useMemo(() => {
+    const hasCustomProfile =
+      Boolean(storeSettings?.storeWhatsapp?.trim()) &&
+      Boolean(storeSettings?.bankAccountInfo?.trim() || storeSettings?.qrisImageUrl?.trim());
+    const hasProducts = variants.filter((v) => v.isActive !== false).length > 0;
+    const hasOrders = orders.length > 0;
+    const isDemoCatalog =
+      storeSettings?.storeName === 'Tokoku UMKM' &&
+      variants.some((v) => v.sku === 'GRN-PRO-64M');
+    return {
+      hasCustomProfile,
+      hasProducts,
+      hasOrders,
+      isDemoCatalog,
+      showChecklist: !hasCustomProfile || !hasProducts || isDemoCatalog,
+    };
+  }, [storeSettings, variants, orders.length]);
+
+  const handleCopyStoreUrl = () => {
+    if (typeof window === 'undefined') return;
+    const url = window.location.origin;
+    void navigator.clipboard?.writeText(url);
+    setCopiedStoreUrl(true);
+    window.setTimeout(() => setCopiedStoreUrl(false), 2000);
+  };
 
   const lowStockItems = useMemo(() => {
     return scopedStocks
@@ -194,50 +306,218 @@ export function AnalyticsView({
               : `Laporan cabang: ${branches.find((b) => b.id === selectedBranchId)?.name ?? selectedBranchId}`}
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={handleCopyStoreUrl}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-teal-900 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-md transition-colors whitespace-nowrap"
+          >
+            {copiedStoreUrl ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+            {copiedStoreUrl ? 'Link Toko Tersalin!' : 'Salin Link Toko'}
+          </button>
           <button
             type="button"
             onClick={handleRunOpsAnalysis}
             disabled={opsLoading}
-            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-md transition-colors whitespace-nowrap disabled:opacity-60"
+            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-md transition-colors whitespace-nowrap disabled:opacity-60"
           >
-            <Sparkles className="w-4 h-4" />
-            {opsLoading ? 'Menganalisis...' : 'Analisis AI Operasional'}
+            <Sparkles className="w-3.5 h-3.5" />
+            {opsLoading ? 'Menganalisis...' : 'Analisis AI'}
           </button>
           <button
             type="button"
             onClick={handleExportCsv}
-            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap"
           >
-            <Download className="w-4 h-4" />
+            <Download className="w-3.5 h-3.5" />
             Ekspor CSV
           </button>
         </div>
       </div>
 
+      {/* Period Filter Strip */}
+      <div className="bg-white border border-slate-200 rounded-lg px-4 py-2.5 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="inline-flex items-center gap-1 p-0.5 bg-slate-100 rounded-md max-w-full overflow-x-auto">
+            <Calendar className="w-3.5 h-3.5 text-slate-500 ml-1.5 mr-0.5 shrink-0" />
+            {ANALYTICS_DATE_PRESETS.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => setDateRange(p.id)}
+                className={`px-2.5 py-1 text-xs font-medium rounded whitespace-nowrap ${
+                  dateRange === p.id
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+          <span className="text-xs text-slate-500">
+            Menampilkan <strong className="text-slate-800 font-mono">{scopedOrders.length}</strong> transaksi
+          </span>
+        </div>
+        {dateRange === 'CUSTOM' && (
+          <div className="flex flex-wrap items-center gap-2.5 pt-2 border-t border-slate-100 text-xs text-slate-600">
+            <label className="inline-flex items-center gap-1.5">
+              <span>Dari:</span>
+              <input
+                type="date"
+                value={customStartDate}
+                onChange={(e) => setCustomStartDate(e.target.value)}
+                className="px-2.5 py-1 border border-slate-300 rounded text-slate-900 font-mono"
+              />
+            </label>
+            <label className="inline-flex items-center gap-1.5">
+              <span>Sampai:</span>
+              <input
+                type="date"
+                value={customEndDate}
+                onChange={(e) => setCustomEndDate(e.target.value)}
+                className="px-2.5 py-1 border border-slate-300 rounded text-slate-900 font-mono"
+              />
+            </label>
+          </div>
+        )}
+      </div>
+
+      {/* UMKM Quick Setup Guide (only shown while onboarding or still on demo data) */}
+      {setupChecklist.showChecklist && onNavigateSection && (
+        <div className="bg-teal-50/70 border border-teal-200 rounded-xl p-4 sm:p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold text-teal-950">
+                Panduan Cepat Siap Jualan UMKM
+              </h2>
+              <p className="text-xs text-teal-800">
+                {setupChecklist.isDemoCatalog
+                  ? 'Saat ini toko masih berisi data contoh kopi. Bersihkan data demo di Pengaturan Toko saat siap mulai berjualan.'
+                  : 'Lengkapi langkah singkat berikut agar toko online & kasir siap melayani pembeli.'}
+              </p>
+            </div>
+            {setupChecklist.isDemoCatalog && (
+              <button
+                type="button"
+                onClick={() => onNavigateSection('settings')}
+                className="px-3 py-1.5 text-xs font-semibold text-amber-950 bg-amber-100 hover:bg-amber-200 border border-amber-300 rounded-md whitespace-nowrap"
+              >
+                Bersihkan Data Demo →
+              </button>
+            )}
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+            <button
+              type="button"
+              onClick={() => onNavigateSection('settings')}
+              className="flex items-center gap-2 p-2.5 bg-white border border-teal-200/80 hover:border-teal-400 rounded-lg text-left"
+            >
+              {setupChecklist.hasCustomProfile ? (
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              ) : (
+                <Circle className="w-4 h-4 text-slate-300 shrink-0" />
+              )}
+              <span>
+                <strong className="block text-slate-900">1. Profil WA, Rekening &amp; QRIS</strong>
+                <span className="text-slate-500">Atur di Pengaturan Toko</span>
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigateSection('inventory')}
+              className="flex items-center gap-2 p-2.5 bg-white border border-teal-200/80 hover:border-teal-400 rounded-lg text-left"
+            >
+              {setupChecklist.hasProducts && !setupChecklist.isDemoCatalog ? (
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              ) : (
+                <Circle className="w-4 h-4 text-slate-300 shrink-0" />
+              )}
+              <span>
+                <strong className="block text-slate-900">2. Tambah / Impor Produk CSV</strong>
+                <span className="text-slate-500">Input katalog &amp; stok awal</span>
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigateSection('pos')}
+              className="flex items-center gap-2 p-2.5 bg-white border border-teal-200/80 hover:border-teal-400 rounded-lg text-left"
+            >
+              {setupChecklist.hasOrders && !setupChecklist.isDemoCatalog ? (
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              ) : (
+                <Circle className="w-4 h-4 text-slate-300 shrink-0" />
+              )}
+              <span>
+                <strong className="block text-slate-900">3. Mulai Transaksi Kasir / Share Link</strong>
+                <span className="text-slate-500">Buka shift kasir atau bagikan toko</span>
+              </span>
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Primary KPI Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white border border-slate-200 rounded-lg p-5">
-          <p className="text-xs font-medium text-slate-500">Pendapatan Diakui</p>
+          <p className="text-xs font-medium text-slate-500">Omzet Bersih Diakui</p>
           <p className="text-2xl font-semibold text-slate-900 mt-2 font-mono tabular-nums">
             {formatIDR(metrics.recognizedRevenue)}
           </p>
           <p className="text-xs text-slate-500 mt-2">
-            Kas Online {formatIDR(metrics.onlineCashflow)} · POS {formatIDR(metrics.posCashflow)}
+            Online/WA {formatIDR(metrics.onlineCashflow)} · POS {formatIDR(metrics.posCashflow)}
+            {decCompare(metrics.totalDiscount, '0.00') > 0
+              ? ` · Diskon ${formatIDR(metrics.totalDiscount)}`
+              : ''}
           </p>
         </div>
         <div className="bg-white border border-slate-200 rounded-lg p-5">
-          <p className="text-xs font-medium text-slate-500">Margin Kotor Bersih</p>
-          <p className="text-2xl font-semibold text-teal-800 mt-2 font-mono tabular-nums">
-            {formatIDR(metrics.grossMargin)}
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-medium text-slate-500">
+              {journals.length > 0 ? 'Untung Bersih (Laba Bersih)' : 'Margin Kotor Bersih'}
+            </p>
+            {journals.length > 0 && (
+              <span
+                className={`px-1.5 py-0.5 text-[10px] font-semibold font-mono rounded ${
+                  decCompare(incomeStatement.netProfit, '0.00') < 0
+                    ? 'bg-red-50 text-red-700'
+                    : 'bg-teal-50 text-teal-800'
+                }`}
+              >
+                {incomeStatement.netMarginPercent}%
+              </span>
+            )}
+          </div>
+          <p
+            className={`text-2xl font-semibold mt-2 font-mono tabular-nums ${
+              journals.length > 0 && decCompare(incomeStatement.netProfit, '0.00') < 0
+                ? 'text-red-700'
+                : 'text-teal-800'
+            }`}
+          >
+            {formatIDR(journals.length > 0 ? incomeStatement.netProfit : metrics.grossMargin)}
           </p>
-          <p className="text-xs text-slate-500 mt-2">
-            HPP: <span className="font-mono tabular-nums">{formatIDR(metrics.totalCogs)}</span> · Fee:{' '}
-            <span className="font-mono tabular-nums">{formatIDR(metrics.totalGatewayFee)}</span>
-          </p>
+          <div className="text-xs text-slate-500 mt-2 flex flex-wrap items-center justify-between gap-1">
+            <span>
+              HPP: <span className="font-mono tabular-nums">{formatIDR(metrics.totalCogs)}</span>
+              {journals.length > 0 &&
+              decCompare(incomeStatement.totalOperatingExpense, '0.00') > 0
+                ? ` · Beban ${formatIDR(incomeStatement.totalOperatingExpense)}`
+                : ` · Fee ${formatIDR(metrics.totalGatewayFee)}`}
+            </span>
+            {onNavigateSection && (
+              <button
+                type="button"
+                onClick={() => onNavigateSection('accounting')}
+                className="text-teal-700 hover:underline font-medium inline-flex items-center gap-0.5"
+              >
+                Laba Rugi <ArrowRight className="w-3 h-3" />
+              </button>
+            )}
+          </div>
         </div>
         <div className="bg-white border border-slate-200 rounded-lg p-5">
-          <p className="text-xs font-medium text-slate-500">Liabilitas DP PO &amp; Piutang COD</p>
+          <p className="text-xs font-medium text-slate-500">DP Pre-Order &amp; Piutang COD</p>
           <p className="text-2xl font-semibold text-slate-900 mt-2 font-mono tabular-nums">
             {formatIDR(metrics.poUnearnedLiability)}
           </p>
@@ -255,7 +535,7 @@ export function AnalyticsView({
           </p>
           <p className="text-xs text-slate-500 mt-2">
             {metrics.cancelledOrderCount > 0
-              ? `${metrics.cancelledOrderCount} pesanan dibatalkan/retur · `
+              ? `${metrics.cancelledOrderCount} batal/retur · `
               : ''}
             {lowStockItems.length > 0
               ? `${lowStockItems.length} SKU di bawah reorder point`
@@ -263,6 +543,39 @@ export function AnalyticsView({
           </p>
         </div>
       </div>
+
+      {/* Payment Method Strip */}
+      {paymentBreakdown.length > 0 && (
+        <div className="bg-white border border-slate-200 rounded-lg p-4">
+          <div className="flex items-center justify-between gap-2 mb-3">
+            <div className="flex items-center gap-1.5">
+              <CreditCard className="w-4 h-4 text-teal-700" />
+              <h2 className="text-xs font-semibold text-slate-900">
+                Rekap Pembayaran Masuk (Periode Terpilih)
+              </h2>
+            </div>
+            <span className="text-[11px] text-slate-500">
+              Cocokkan dengan laci kasir &amp; mutasi bank/QRIS
+            </span>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+            {paymentBreakdown.map((pm) => (
+              <div
+                key={pm.method}
+                className="bg-slate-50 border border-slate-200/80 rounded-lg px-3 py-2.5"
+              >
+                <div className="text-[11px] font-medium text-slate-600 truncate">{pm.label}</div>
+                <div className="text-sm font-bold font-mono text-slate-900 mt-0.5 tabular-nums">
+                  {formatIDR(pm.amount)}
+                </div>
+                <div className="text-[10px] text-slate-500 mt-0.5">
+                  {pm.count} transaksi
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Optional AI Operational Analysis Banner */}
       {(opsInsight || opsError) && (
@@ -295,37 +608,116 @@ export function AnalyticsView({
       {/* Charts + Market Search Grounding */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
         <div className="lg:col-span-7 bg-white border border-slate-200 rounded-lg p-5 flex flex-col">
-          <div className="flex items-center justify-between mb-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
             <div>
-              <h2 className="text-base font-semibold text-slate-900">
-                Komparasi Performa Antar-Cabang
+              <h2 className="text-base font-semibold text-slate-900 flex items-center gap-1.5">
+                <TrendingUp className="w-4 h-4 text-teal-700" />
+                {chartMode === 'DAILY'
+                  ? 'Tren Omzet & Untung Harian'
+                  : 'Komparasi Performa Antar-Cabang'}
               </h2>
               <p className="text-xs text-slate-500">
-                Perbandingan arus kas Online, POS, dan HPP aktif (dalam Rupiah)
+                {chartMode === 'DAILY'
+                  ? 'Perkembangan omzet bersih vs estimasi untung kotor harian (maks 30 hari terakhir)'
+                  : 'Perbandingan arus kas Online/WA, POS, dan HPP aktif antar cabang'}
               </p>
             </div>
+            {branches.length > 1 && (
+              <div className="inline-flex p-0.5 bg-slate-100 rounded-md text-xs">
+                <button
+                  type="button"
+                  onClick={() => setChartMode('DAILY')}
+                  className={`px-2.5 py-1 rounded font-medium ${
+                    chartMode === 'DAILY' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                  }`}
+                >
+                  Tren Harian
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setChartMode('BRANCH')}
+                  className={`px-2.5 py-1 rounded font-medium ${
+                    chartMode === 'BRANCH' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                  }`}
+                >
+                  Antar-Cabang
+                </button>
+              </div>
+            )}
           </div>
           <div className="h-72 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart
-                data={branchComparisonData}
-                margin={{ top: 8, right: 12, left: 12, bottom: 4 }}
-              >
-                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                <XAxis dataKey="name" tick={{ fontSize: 12, fill: '#475569' }} />
-                <YAxis
-                  tick={{ fontSize: 11, fill: '#475569' }}
-                  tickFormatter={(v: number) => `${Math.round(v / 1000000)}jt`}
-                />
-                <Tooltip
-                  formatter={(value: unknown) => formatIDR(Number(value ?? 0).toFixed(2))}
-                />
-                <Legend wrapperStyle={{ fontSize: 12 }} />
-                <Bar dataKey="Online" fill="#0f766e" radius={[4, 4, 0, 0]} />
-                <Bar dataKey="POS" fill="#334155" radius={[4, 4, 0, 0]} />
-                <Bar dataKey="HPP" fill="#94a3b8" radius={[4, 4, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
+            {chartMode === 'DAILY' ? (
+              dailyTrendData.length === 0 ? (
+                <div className="h-full flex items-center justify-center text-xs text-slate-500 bg-slate-50 rounded-lg border border-dashed border-slate-200">
+                  Belum ada data transaksi pada periode terpilih untuk menampilkan grafik tren.
+                </div>
+              ) : (
+                <ResponsiveContainer width="100%" height="100%">
+                  <AreaChart
+                    data={dailyTrendData}
+                    margin={{ top: 8, right: 12, left: 12, bottom: 4 }}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                    <XAxis dataKey="label" tick={{ fontSize: 11, fill: '#475569' }} />
+                    <YAxis
+                      tick={{ fontSize: 11, fill: '#475569' }}
+                      tickFormatter={(v: number) =>
+                        v >= 1_000_000
+                          ? `${(v / 1_000_000).toFixed(1)}jt`
+                          : v >= 1_000
+                            ? `${Math.round(v / 1_000)}rb`
+                            : String(v)
+                      }
+                    />
+                    <Tooltip
+                      formatter={(value: unknown) => formatIDR(Number(value ?? 0).toFixed(2))}
+                    />
+                    <Legend wrapperStyle={{ fontSize: 12 }} />
+                    <Area
+                      type="monotone"
+                      dataKey="Omzet"
+                      name="Omzet Bersih"
+                      stroke="#0f766e"
+                      fill="#ccfbf1"
+                      strokeWidth={2}
+                    />
+                    <Area
+                      type="monotone"
+                      dataKey="UntungKotor"
+                      name="Untung Kotor"
+                      stroke="#059669"
+                      fill="#d1fae5"
+                      strokeWidth={2}
+                    />
+                  </AreaChart>
+                </ResponsiveContainer>
+              )
+            ) : (
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart
+                  data={branchComparisonData}
+                  margin={{ top: 8, right: 12, left: 12, bottom: 4 }}
+                >
+                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                  <XAxis dataKey="name" tick={{ fontSize: 12, fill: '#475569' }} />
+                  <YAxis
+                    tick={{ fontSize: 11, fill: '#475569' }}
+                    tickFormatter={(v: number) =>
+                      v >= 1_000_000
+                        ? `${(v / 1_000_000).toFixed(1)}jt`
+                        : `${Math.round(v / 1_000)}rb`
+                    }
+                  />
+                  <Tooltip
+                    formatter={(value: unknown) => formatIDR(Number(value ?? 0).toFixed(2))}
+                  />
+                  <Legend wrapperStyle={{ fontSize: 12 }} />
+                  <Bar dataKey="Online" fill="#0f766e" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="POS" fill="#334155" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="HPP" fill="#94a3b8" radius={[4, 4, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            )}
           </div>
         </div>
 
@@ -402,56 +794,122 @@ export function AnalyticsView({
         </div>
       </div>
 
-      {/* Fast Moving vs Low Stock Table */}
+      {/* Product Profitability vs Low Stock Table */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         <div className="lg:col-span-7 bg-white border border-slate-200 rounded-lg overflow-hidden">
-          <div className="px-5 py-4 border-b border-slate-200">
-            <h2 className="text-base font-semibold text-slate-900">
-              Peringkat Produk Fast-Moving vs Pre-Order
-            </h2>
+          <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">
+                {productProfitability.length > 0
+                  ? 'Produk Paling Menguntungkan (Periode Terpilih)'
+                  : 'Peringkat Produk Fast-Moving vs Pre-Order'}
+              </h2>
+              <p className="text-xs text-slate-500">
+                {productProfitability.length > 0
+                  ? 'Diurutkan dari kontribusi untung kotor tertinggi'
+                  : 'Rekap kumulatif katalog aktif'}
+              </p>
+            </div>
           </div>
           <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500">
-                <tr>
-                  <th className="text-left font-medium px-5 py-2.5">SKU &amp; Produk</th>
-                  <th className="text-left font-medium px-3 py-2.5">Program</th>
-                  <th className="text-right font-medium px-3 py-2.5">Terjual</th>
-                  <th className="text-right font-medium px-3 py-2.5">Stok Fisik</th>
-                  <th className="text-right font-medium px-5 py-2.5">Harga Eceran</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {fastMovingItems.map((item) => (
-                  <tr key={item.sku} className="hover:bg-slate-50">
-                    <td className="px-5 py-3">
-                      <div className="font-medium text-slate-900">{item.productName}</div>
-                      <div className="text-xs text-slate-500 font-mono">{item.sku}</div>
-                    </td>
-                    <td className="px-3 py-3 text-xs text-slate-600">
-                      {item.isPreorder ? 'Pre-Order' : 'Ready-Stock'}
-                    </td>
-                    <td className="px-3 py-3 text-right font-mono tabular-nums text-slate-900">
-                      {item.totalSold} pcs
-                    </td>
-                    <td className="px-3 py-3 text-right font-mono tabular-nums text-slate-700">
-                      {item.totalStock} pcs
-                    </td>
-                    <td className="px-5 py-3 text-right font-mono tabular-nums text-slate-900">
-                      {formatIDR(item.basePrice)}
-                    </td>
+            {productProfitability.length > 0 ? (
+              <table className="w-full text-sm">
+                <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500">
+                  <tr>
+                    <th className="text-left font-medium px-5 py-2.5">Produk</th>
+                    <th className="text-right font-medium px-3 py-2.5">Terjual</th>
+                    <th className="text-right font-medium px-3 py-2.5">Omzet</th>
+                    <th className="text-right font-medium px-3 py-2.5">Untung Kotor</th>
+                    <th className="text-right font-medium px-5 py-2.5">Margin</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {productProfitability.slice(0, 10).map((item) => (
+                    <tr key={item.variantId} className="hover:bg-slate-50">
+                      <td className="px-5 py-3">
+                        <div className="font-medium text-slate-900">{item.productName}</div>
+                        <div className="text-xs text-slate-500 font-mono">
+                          {item.sku} · Sisa {item.currentStock} pcs
+                        </div>
+                      </td>
+                      <td className="px-3 py-3 text-right font-mono tabular-nums text-slate-900">
+                        {item.qtySold} pcs
+                      </td>
+                      <td className="px-3 py-3 text-right font-mono tabular-nums text-slate-700">
+                        {formatIDR(item.revenue)}
+                      </td>
+                      <td className="px-3 py-3 text-right font-mono tabular-nums font-semibold text-teal-800">
+                        {formatIDR(item.grossProfit)}
+                      </td>
+                      <td className="px-5 py-3 text-right">
+                        <span
+                          className={`inline-block px-1.5 py-0.5 text-[11px] font-semibold font-mono rounded ${
+                            item.marginPercent >= 30
+                              ? 'bg-emerald-50 text-emerald-800'
+                              : item.marginPercent >= 15
+                                ? 'bg-amber-50 text-amber-800'
+                                : 'bg-rose-50 text-rose-800'
+                          }`}
+                        >
+                          {item.marginPercent}%
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : (
+              <table className="w-full text-sm">
+                <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-500">
+                  <tr>
+                    <th className="text-left font-medium px-5 py-2.5">SKU &amp; Produk</th>
+                    <th className="text-left font-medium px-3 py-2.5">Program</th>
+                    <th className="text-right font-medium px-3 py-2.5">Terjual</th>
+                    <th className="text-right font-medium px-3 py-2.5">Stok Fisik</th>
+                    <th className="text-right font-medium px-5 py-2.5">Harga Eceran</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {fastMovingItems.map((item) => (
+                    <tr key={item.sku} className="hover:bg-slate-50">
+                      <td className="px-5 py-3">
+                        <div className="font-medium text-slate-900">{item.productName}</div>
+                        <div className="text-xs text-slate-500 font-mono">{item.sku}</div>
+                      </td>
+                      <td className="px-3 py-3 text-xs text-slate-600">
+                        {item.isPreorder ? 'Pre-Order' : 'Ready-Stock'}
+                      </td>
+                      <td className="px-3 py-3 text-right font-mono tabular-nums text-slate-900">
+                        {item.totalSold} pcs
+                      </td>
+                      <td className="px-3 py-3 text-right font-mono tabular-nums text-slate-700">
+                        {item.totalStock} pcs
+                      </td>
+                      <td className="px-5 py-3 text-right font-mono tabular-nums text-slate-900">
+                        {formatIDR(item.basePrice)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
           </div>
         </div>
 
         <div className="lg:col-span-5 bg-white border border-slate-200 rounded-lg overflow-hidden">
-          <div className="px-5 py-4 border-b border-slate-200">
+          <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-2">
             <h2 className="text-base font-semibold text-slate-900">
-              Restock Alert Cabang (Di Bawah Reorder Point)
+              Restock Alert Cabang
             </h2>
+            {onNavigateSection && lowStockItems.length > 0 && (
+              <button
+                type="button"
+                onClick={() => onNavigateSection('inventory')}
+                className="text-xs font-semibold text-teal-700 hover:underline whitespace-nowrap"
+              >
+                Kelola Stok →
+              </button>
+            )}
           </div>
           {lowStockItems.length === 0 ? (
             <div className="p-6 text-sm text-slate-500">

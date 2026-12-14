@@ -105,7 +105,7 @@ export function createApp(options: CreateAppOptions = {}): NiagaOmniAppBundle {
 
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '2mb' }));
+  app.use(express.json({ limit: '4mb' }));
 
   // CORS middleware runs BEFORE DB sync so OPTIONS preflight never hits Postgres
   // and 5xx/503 DB errors still include proper CORS headers.
@@ -234,11 +234,11 @@ export function createApp(options: CreateAppOptions = {}): NiagaOmniAppBundle {
     return next();
   });
 
-  // Modular Staff Auth Routes (Admin, Kasir, Restocker + Rate Limiter)
-  app.use('/api/staff', createStaffRouter(staffAuth, loginRateLimiter));
+  // Modular Staff Auth Routes (Admin, Kasir, Restocker + Rate Limiter + ACID Postgres Lock)
+  app.use('/api/staff', createStaffRouter(staffAuth, loginRateLimiter, process.env, persistentStore));
 
   // Modular Business API Routes (Bootstrap, Settings, Products, Branches, Checkout, POS, Inventory, Accounting)
-  app.use('/api', createBusinessRouter(staffAuth, businessService));
+  app.use('/api', createBusinessRouter(staffAuth, businessService, persistentStore));
 
   // Serve actual apps/api/prisma/schema.prisma file from disk (Admin only)
   app.get('/api/prisma-schema', requireStaff(staffAuth, ['ADMIN']), (_req, res) => {

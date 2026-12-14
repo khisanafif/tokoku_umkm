@@ -3,7 +3,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { OrderStatus, PaymentMethod } from '@tokoku/shared/enums';
+import {
+  OrderStatus,
+  PaymentMethod,
+  PreOrderPaymentOption,
+  PriceTierType,
+  SalesChannel,
+} from '@tokoku/shared/enums';
+import { buildTrialBalance } from '@tokoku/shared/financial';
 import { PersistentStore } from './persistentStore';
 import { BusinessService } from './routes/businessService';
 import { StaffAuthStore, type StaffSessionInfo } from './staffAuth';
@@ -374,6 +381,240 @@ test('recordOperatingExpense posts balanced GL (Dr 6101 / Cr 1101 or 1102) and r
         ADMIN_ALL
       );
     }, /lebih dari Rp 0/i);
+  } finally {
+    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+  }
+});
+
+test('MANUAL_PENDING Pre-Order multi-step settlement clears 1103 cleanly without double-crediting 2103', () => {
+  const filePath = makeTempStorePath('manual-po-multistep');
+  try {
+    const store = new PersistentStore(filePath);
+    const service = new BusinessService(store);
+    service.updateStoreSettings({ onlinePaymentVerification: 'MANUAL_PENDING' }, ADMIN_ALL);
+
+    const poVariant = store.getSnapshot().variants.find((v) => v.isPreorder)!;
+    assert.ok(poVariant);
+
+    const { order } = service.checkoutOrder({
+      branchId: 'br-jkt-01',
+      customerName: 'Ibu Rina',
+      customerWhatsapp: '081234567800',
+      shippingAddress: 'Ambil di Toko',
+      deliveryMethod: 'PICKUP',
+      paymentMethod: PaymentMethod.BANK_TRANSFER,
+      preorderPaymentOption: PreOrderPaymentOption.DOWN_PAYMENT,
+      items: [{ variantId: poVariant.id, qty: 1, tierType: PriceTierType.RETAIL }],
+    });
+
+    assert.equal(order.status, OrderStatus.PENDING);
+    assert.equal(order.paidAmount, '0.00');
+
+    // Step 1: Confirm DP 500,000
+    service.confirmOrderPayment(
+      order.id,
+      { paymentMethod: PaymentMethod.BANK_TRANSFER, amount: '500000.00' },
+      ADMIN_ALL
+    );
+
+    // Step 2: Confirm remaining balance
+    const afterStep1 = store.getSnapshot().orders.find((o) => o.id === order.id)!;
+    service.confirmOrderPayment(
+      order.id,
+      { paymentMethod: PaymentMethod.BANK_TRANSFER, amount: afterStep1.remainingBalance },
+      ADMIN_ALL
+    );
+
+    // Step 3: Pack & Ship with custom courier + resi -> recognizes revenue & clears 2103
+    service.advanceOrderStatus(order.id, OrderStatus.PACKED, ADMIN_ALL);
+    const shipped = service.advanceOrderStatus(order.id, OrderStatus.SHIPPED, ADMIN_ALL, {
+      courierName: 'JNE Cargo',
+      awbNumber: 'JNE-REAL-998877',
+    });
+    assert.equal(shipped.order.courierName, 'JNE Cargo');
+    assert.equal(shipped.order.awbNumber, 'JNE-REAL-998877');
+
+    const orderJournals = store
+      .getSnapshot()
+      .journals.filter((j) => j.referenceId === order.orderCode);
+    const tb = buildTrialBalance(orderJournals);
+    assert.equal(tb.isBalanced, true);
+
+    const ar1103 = tb.rows.find((r) => r.accountCode === '1103');
+    const po2103 = tb.rows.find((r) => r.accountCode === '2103');
+    assert.equal(ar1103?.netBalance ?? '0.00', '0.00', 'Piutang 1103 harus nol setelah pelunasan penuh');
+    assert.equal(po2103?.netBalance ?? '0.00', '0.00', 'Liabilitas PO 2103 harus nol setelah barang dikirim');
+  } finally {
+    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+  }
+});
+
+test('Manual WhatsApp order creation, stock meta update, CSV bulk import, and sanitized JSON backup work end-to-end', () => {
+  const filePath = makeTempStorePath('umkm-suite');
+  try {
+    const store = new PersistentStore(filePath);
+    const service = new BusinessService(store);
+    const readyVariant = store.getSnapshot().variants.find((v) => !v.isPreorder)!;
+
+    // 1. Update stock reorderPoint & binLocation
+    const updatedStock = service.updateBranchStockMeta(
+      {
+        branchId: 'br-jkt-01',
+        variantId: readyVariant.id,
+        reorderPoint: 12,
+        binLocation: 'ETALASE-A1',
+      },
+      ADMIN_ALL
+    );
+    assert.equal(updatedStock.reorderPoint, 12);
+    assert.equal(updatedStock.binLocation, 'ETALASE-A1');
+
+    // 2. Staff manual WA order creation (with discount + markPaidImmediately)
+    const manual = service.checkoutOrder(
+      {
+        branchId: 'br-jkt-01',
+        channel: SalesChannel.WHATSAPP,
+        customerName: 'Pelanggan WA',
+        customerWhatsapp: '081200011122',
+        shippingAddress: 'Jl. Melati No. 8',
+        deliveryMethod: 'STORE_COURIER',
+        manualShippingCost: '12000.00',
+        shippingNote: 'GoSend Instan',
+        discountTotal: '5000.00',
+        paymentMethod: PaymentMethod.BANK_TRANSFER,
+        markPaidImmediately: true,
+        items: [{ variantId: readyVariant.id, qty: 1, tierType: PriceTierType.RETAIL }],
+      },
+      ADMIN_ALL
+    );
+    assert.equal(manual.order.channel, SalesChannel.WHATSAPP);
+    assert.equal(manual.order.status, OrderStatus.PAID);
+    assert.equal(manual.order.discountTotal, '5000.00');
+    assert.equal(manual.order.shippingCost, '12000.00');
+
+    // 3. Bulk CSV product import (creates valid rows, logs movement + opening GL, & skips duplicate SKU)
+    const imp = service.bulkImportProducts(
+      [
+        {
+          sku: 'UMKM-CSV-01',
+          productName: 'Keripik Pisang Coklat',
+          variantName: '200g',
+          category: 'Snack',
+          basePrice: '20000.00',
+          defaultCostPrice: '12000.00',
+          initialStock: 25,
+        },
+        {
+          sku: 'UMKM-CSV-01',
+          productName: 'Keripik Duplikat',
+          basePrice: '20000.00',
+          defaultCostPrice: '12000.00',
+        },
+      ],
+      ADMIN_ALL
+    );
+    assert.equal(imp.createdCount, 1);
+    assert.equal(imp.skipped.length, 1);
+    assert.match(imp.skipped[0].reason, /sudah terdaftar/i);
+
+    const afterImport = store.getSnapshot();
+    const impMovement = afterImport.movements.find((m) => m.sku === 'UMKM-CSV-01');
+    assert.ok(impMovement, 'Bulk import dengan stok awal harus mencatat Kartu Stok (movement)');
+    assert.equal(impMovement.qtyDelta, 25);
+    const impJournal = afterImport.journals.find(
+      (j) => j.referenceType === 'INVENTORY_ADJUSTMENT' && j.referenceId === 'UMKM-CSV-01'
+    );
+    assert.ok(impJournal, 'Bulk import dengan HPP > 0 harus mencatat jurnal persediaan awal');
+    assert.equal(impJournal.totalDebit, '300000.00');
+    assert.equal(impJournal.totalCredit, '300000.00');
+
+    // 3b. Manual WA order with markPaidImmediately: false stays PENDING even under AUTO_PAID
+    service.updateStoreSettings({ onlinePaymentVerification: 'AUTO_PAID' }, ADMIN_ALL);
+    const unpaidManual = service.checkoutOrder(
+      {
+        branchId: 'br-jkt-01',
+        channel: SalesChannel.WHATSAPP,
+        customerName: 'Pelanggan Belum Transfer',
+        customerWhatsapp: '081299988877',
+        shippingAddress: 'Jl. Kenanga 10',
+        deliveryMethod: 'STORE_COURIER',
+        manualShippingCost: '10000.00',
+        paymentMethod: PaymentMethod.BANK_TRANSFER,
+        markPaidImmediately: false,
+        items: [{ variantId: readyVariant.id, qty: 1, tierType: PriceTierType.RETAIL }],
+      },
+      ADMIN_ALL
+    );
+    assert.equal(unpaidManual.order.status, OrderStatus.PENDING);
+    assert.equal(unpaidManual.order.paidAmount, '0.00');
+    assert.equal(unpaidManual.order.remainingBalance, unpaidManual.order.grandTotal);
+
+    // 4. Backup export never leaks password hashes or revoked tokens
+    const backup = service.exportStoreBackup();
+    assert.ok(backup.exportedAt);
+    assert.ok(backup.variants.some((v) => v.sku === 'UMKM-CSV-01'));
+    const serialized = JSON.stringify(backup);
+    assert.equal(serialized.includes('passwordHash'), false);
+    assert.equal(serialized.includes('passwordSalt'), false);
+    assert.equal(serialized.includes('revokedTokens'), false);
+
+    // 5. Creating a single product with initial stock logs movement + opening GL journal
+    const createdSingle = service.createProductVariant(
+      {
+        sku: 'UMKM-SINGLE-01',
+        productName: 'Sambal Bawang',
+        category: 'Sambal',
+        variantName: '150g',
+        accentHex: '#0F766E',
+        basePrice: '25000.00',
+        memberPrice: '23000.00',
+        wholesalePrice: '20000.00',
+        wholesaleMinQty: 6,
+        defaultCostPrice: '14000.00',
+        weightGrams: 180,
+        lengthCm: 10,
+        widthCm: 10,
+        heightCm: 10,
+        isPreorder: false,
+        initialStockByBranch: { 'br-jkt-01': 10 },
+      },
+      ADMIN_ALL
+    );
+    assert.equal(createdSingle.variant.sku, 'UMKM-SINGLE-01');
+    const afterSingle = store.getSnapshot();
+    assert.ok(
+      afterSingle.movements.some((m) => m.sku === 'UMKM-SINGLE-01' && m.qtyDelta === 10),
+      'Produk baru dengan stok awal harus mencatat Kartu Stok'
+    );
+    assert.ok(
+      afterSingle.journals.some(
+        (j) =>
+          j.referenceType === 'INVENTORY_ADJUSTMENT' &&
+          j.referenceId === 'UMKM-SINGLE-01' &&
+          j.totalDebit === '140000.00'
+      ),
+      'Produk baru dengan stok awal & HPP > 0 harus mencatat jurnal persediaan awal'
+    );
+
+    // 6. Backup restore round-trip restores full data while preserving staff accounts
+    const backupBeforeWipe = service.exportStoreBackup();
+    const staffCountBefore = store.getSnapshot().staffAccounts.length;
+    service.resetDemoToCleanStore(
+      {
+        storeName: 'Toko Sementara',
+        branchName: 'Cabang Baru',
+        branchCity: 'Solo',
+        branchAddress: 'Jl. Slamet Riyadi 1',
+        storeWhatsapp: '081200000001',
+      },
+      ADMIN_ALL
+    );
+    assert.equal(store.getSnapshot().variants.length, 0);
+
+    const restored = service.restoreStoreBackup(backupBeforeWipe, ADMIN_ALL);
+    assert.ok(restored.restoredVariants >= 2);
+    assert.ok(store.getSnapshot().variants.some((v) => v.sku === 'UMKM-SINGLE-01'));
+    assert.equal(store.getSnapshot().staffAccounts.length, staffCountBefore);
   } finally {
     if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
   }

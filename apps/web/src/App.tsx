@@ -11,6 +11,7 @@ import {
   MessageSquare,
   MonitorSmartphone,
   PackageCheck,
+  RefreshCw,
   Settings,
   ShoppingBag,
   Store,
@@ -65,8 +66,10 @@ import {
   type StorefrontCheckoutPayload,
   type StorefrontTab,
 } from './components/StorefrontView';
-import type { ProductFormPayload } from './components/InventoryView';
+import type { BulkImportProductRow, ProductFormPayload } from './components/InventoryView';
+import type { ManualOrderCreatePayload } from './components/WhatsAppView';
 import type { ResetDemoStorePayload } from './components/StoreSettingsView';
+import { normalizeWaPhone } from './lib/imageUpload';
 import { StaffLoginModal, type ActiveStaffSession } from './components/StaffLoginModal';
 import {
   CustomerLoginModal,
@@ -155,6 +158,50 @@ const ADMIN_NAV_ITEMS: Array<{
 ];
 
 const STAFF_SESSION_STORAGE_KEY = 'niagaomni_staff_token';
+const BOOTSTRAP_CACHE_KEY = 'tokoku_bootstrap_cache_v1';
+
+function readStoredStaffToken(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    return (
+      window.localStorage.getItem(STAFF_SESSION_STORAGE_KEY) ||
+      window.sessionStorage.getItem(STAFF_SESSION_STORAGE_KEY)
+    );
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredStaffToken(token: string | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (token) {
+      window.localStorage.setItem(STAFF_SESSION_STORAGE_KEY, token);
+      window.sessionStorage.setItem(STAFF_SESSION_STORAGE_KEY, token);
+    } else {
+      window.localStorage.removeItem(STAFF_SESSION_STORAGE_KEY);
+      window.sessionStorage.removeItem(STAFF_SESSION_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function readCachedBootstrap(): Partial<{
+  storeSettings: StoreSettings;
+  branches: BranchItem[];
+  variants: ProductVariantItem[];
+  stocks: BranchStockItem[];
+}> | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(BOOTSTRAP_CACHE_KEY);
+    if (!raw) return null;
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
 
 function isStaffPortalPath(pathname: string): boolean {
   const normalized = pathname.replace(/\/+$/, '').toLowerCase();
@@ -200,12 +247,21 @@ export default function App() {
       }
     : localCustomer;
 
-  // Core Omnichannel State (hydrated from persistent backend /api/bootstrap)
-  const [storeSettings, setStoreSettings] = useState<StoreSettings>(DEFAULT_STORE_SETTINGS);
-  const [branches, setBranches] = useState<BranchItem[]>(SEED_BRANCHES);
+  // Core Omnichannel State (hydrated from persistent backend /api/bootstrap with offline cache fallback)
+  const cachedBoot = useRef(readCachedBootstrap()).current;
+  const [storeSettings, setStoreSettings] = useState<StoreSettings>(
+    cachedBoot?.storeSettings ?? DEFAULT_STORE_SETTINGS
+  );
+  const [branches, setBranches] = useState<BranchItem[]>(
+    cachedBoot?.branches?.length ? cachedBoot.branches : SEED_BRANCHES
+  );
   const [selectedBranchId, setSelectedBranchId] = useState<string>('ALL');
-  const [variants, setVariants] = useState<ProductVariantItem[]>(SEED_VARIANTS);
-  const [stocks, setStocks] = useState<BranchStockItem[]>(SEED_BRANCH_STOCKS);
+  const [variants, setVariants] = useState<ProductVariantItem[]>(
+    cachedBoot?.variants ?? SEED_VARIANTS
+  );
+  const [stocks, setStocks] = useState<BranchStockItem[]>(
+    cachedBoot?.stocks ?? SEED_BRANCH_STOCKS
+  );
   const [orders, setOrders] = useState<OrderItemRecord[]>([]);
   const [journals, setJournals] = useState<JournalEntryItem[]>(SEED_JOURNALS);
   const [shifts, setShifts] = useState<PosShiftItem[]>(SEED_POS_SHIFTS);
@@ -213,6 +269,8 @@ export default function App() {
   const [templates, setTemplates] = useState<MessageTemplateItem[]>(SEED_TEMPLATES);
   const [inquiries, setInquiries] = useState<StockInquiryItem[]>(SEED_INQUIRIES);
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>(SEED_AUDIT_LOGS);
+  const [syncingData, setSyncingData] = useState(false);
+  const [syncWarning, setSyncWarning] = useState<string | null>(null);
   const guestSessionOrderIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
@@ -239,13 +297,10 @@ export default function App() {
     return unsub;
   }, []);
 
-  // Auto-restore persisted staff session on mount via GET /api/staff/me
+  // Auto-restore persisted staff session on mount via GET /api/staff/me (persists across mobile PWA restarts)
   useEffect(() => {
     let active = true;
-    const savedToken =
-      typeof window !== 'undefined'
-        ? window.sessionStorage.getItem(STAFF_SESSION_STORAGE_KEY)
-        : null;
+    const savedToken = readStoredStaffToken();
     if (!savedToken) return;
 
     void fetch(apiUrl('/api/staff/me'), {
@@ -254,7 +309,9 @@ export default function App() {
       .then(async (res) => {
         if (!active) return;
         if (!res.ok) {
-          window.sessionStorage.removeItem(STAFF_SESSION_STORAGE_KEY);
+          if (res.status === 401 || res.status === 403) {
+            writeStoredStaffToken(null);
+          }
           return;
         }
         const data = await res.json();
@@ -286,6 +343,7 @@ export default function App() {
 
   const refreshBootstrap = useCallback(
     async (overrideToken?: string | null, overrideEmail?: string | null) => {
+      setSyncingData(true);
       try {
         const token = overrideToken !== undefined ? overrideToken : staffSession?.token ?? null;
         const email = overrideEmail !== undefined ? overrideEmail : activeCustomer?.email ?? null;
@@ -298,8 +356,12 @@ export default function App() {
         if (token) headers.Authorization = `Bearer ${token}`;
 
         const res = await fetch(url, { headers });
-        if (!res.ok) return;
+        if (!res.ok) {
+          setSyncWarning('Server sedang sibuk atau belum merespons. Data terakhir yang tersimpan ditampilkan.');
+          return;
+        }
         const data = await res.json();
+        setSyncWarning(null);
         if (data.storeSettings) setStoreSettings(data.storeSettings);
         if (Array.isArray(data.branches) && data.branches.length > 0) setBranches(data.branches);
         if (Array.isArray(data.variants)) setVariants(data.variants);
@@ -324,8 +386,27 @@ export default function App() {
         if (Array.isArray(data.templates)) setTemplates(data.templates);
         if (Array.isArray(data.inquiries)) setInquiries(data.inquiries);
         if (Array.isArray(data.auditLogs)) setAuditLogs(data.auditLogs);
+
+        // Cache public catalog & settings for resilient offline viewing (never caches HPP/staff secrets)
+        if (!token && typeof window !== 'undefined' && data.storeSettings) {
+          try {
+            window.localStorage.setItem(
+              BOOTSTRAP_CACHE_KEY,
+              JSON.stringify({
+                storeSettings: data.storeSettings,
+                branches: data.branches,
+                variants: data.variants,
+                stocks: data.stocks,
+              })
+            );
+          } catch {
+            // ignore storage quota
+          }
+        }
       } catch {
-        // Offline fallback: keep current in-memory/seeded state
+        setSyncWarning('Tidak dapat terhubung ke server. Periksa koneksi internet Anda lalu coba muat ulang.');
+      } finally {
+        setSyncingData(false);
       }
     },
     [staffSession?.token, activeCustomer?.email]
@@ -334,6 +415,17 @@ export default function App() {
   useEffect(() => {
     void refreshBootstrap();
   }, [refreshBootstrap]);
+
+  // Smart background refresh every 45s in Staff portals when browser tab is visible
+  useEffect(() => {
+    if (!staffSession?.token || typeof window === 'undefined') return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible' && navigator.onLine) {
+        void refreshBootstrap();
+      }
+    }, 45_000);
+    return () => window.clearInterval(timer);
+  }, [staffSession?.token, refreshBootstrap]);
 
   useEffect(() => {
     if (typeof document !== 'undefined' && storeSettings.storeName) {
@@ -389,9 +481,7 @@ export default function App() {
 
   const handleStaffLogout = async () => {
     const token = staffSession?.token;
-    if (typeof window !== 'undefined') {
-      window.sessionStorage.removeItem(STAFF_SESSION_STORAGE_KEY);
-    }
+    writeStoredStaffToken(null);
     setStaffSession(null);
     setAdminPreviewStorefront(false);
     setMobileAdminNavOpen(false);
@@ -471,6 +561,9 @@ export default function App() {
     branchId: string;
     posShiftId: string;
     offlineClientTxId?: string;
+    customerName?: string;
+    customerWhatsapp?: string;
+    buyerNote?: string;
     deliveryMethod?: DeliveryMethod;
     manualShippingCost?: string;
     shippingNote?: string;
@@ -506,6 +599,9 @@ export default function App() {
           branchId: rec.branchId,
           posShiftId: shiftId,
           offlineClientTxId: rec.offlineClientTxId,
+          customerName: rec.payload.customerName,
+          customerWhatsapp: rec.payload.customerWhatsapp,
+          buyerNote: rec.payload.buyerNote,
           deliveryMethod: rec.payload.deliveryMethod,
           manualShippingCost:
             rec.payload.deliveryMethod === 'STORE_COURIER'
@@ -516,6 +612,7 @@ export default function App() {
           items: rec.payload.items.map((item) => ({
             variantId: item.variantId,
             qty: item.qty,
+            tierType: rec.priceTier,
           })),
           payments: rec.payload.payments.map((p) => ({
             method: p.method,
@@ -821,6 +918,46 @@ export default function App() {
     await refreshBootstrap();
   };
 
+  const handleBulkImportProducts = async (
+    rows: BulkImportProductRow[]
+  ): Promise<{
+    createdCount: number;
+    skipped: Array<{ row: number; productName: string; reason: string }>;
+  }> => {
+    const res = await fetch(apiUrl('/api/products/bulk-import'), {
+      method: 'POST',
+      headers: staffHeaders(),
+      body: JSON.stringify({ products: rows }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Gagal mengimpor produk CSV.');
+    }
+    await refreshBootstrap();
+    return {
+      createdCount: Number(data.createdCount) || 0,
+      skipped: Array.isArray(data.skipped) ? data.skipped : [],
+    };
+  };
+
+  const handleUpdateStockMeta = async (payload: {
+    branchId: string;
+    variantId: string;
+    reorderPoint?: number;
+    binLocation?: string;
+  }): Promise<void> => {
+    const res = await fetch(apiUrl('/api/inventory/stock-meta'), {
+      method: 'PATCH',
+      headers: staffHeaders(),
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Gagal memperbarui aturan stok cabang.');
+    }
+    await refreshBootstrap();
+  };
+
   const handleAddBranch = async (
     newBranchInput: Omit<BranchItem, 'id' | 'isActive'>
   ): Promise<void> => {
@@ -1000,13 +1137,18 @@ export default function App() {
 
   const handleAdvanceOrderStatus = async (
     orderId: string,
-    nextStatus: OrderStatus
+    nextStatus: OrderStatus,
+    options?: { courierName?: string; awbNumber?: string }
   ): Promise<void> => {
     if (staffSession?.token) {
       const res = await fetch(apiUrl(`/api/orders/${encodeURIComponent(orderId)}/status`), {
         method: 'PATCH',
         headers: staffHeaders(),
-        body: JSON.stringify({ status: nextStatus }),
+        body: JSON.stringify({
+          status: nextStatus,
+          courierName: options?.courierName,
+          awbNumber: options?.awbNumber,
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -1016,8 +1158,52 @@ export default function App() {
       return;
     }
     setOrders((prev) =>
-      prev.map((o) => (o.id === orderId ? { ...o, status: nextStatus } : o))
+      prev.map((o) =>
+        o.id === orderId
+          ? {
+              ...o,
+              status: nextStatus,
+              courierName: options?.courierName || o.courierName,
+              awbNumber: options?.awbNumber || o.awbNumber,
+            }
+          : o
+      )
     );
+  };
+
+  const handleUpdateOrderShipping = async (
+    orderId: string,
+    payload: { shippingCost: string; shippingNote: string; deliveryMethod?: DeliveryMethod }
+  ): Promise<void> => {
+    const res = await fetch(apiUrl(`/api/orders/${encodeURIComponent(orderId)}/shipping`), {
+      method: 'PATCH',
+      headers: staffHeaders(),
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Gagal memperbarui ongkir pesanan.');
+    }
+    if (data.order) void persistOrderToFirestore(data.order).catch(() => {});
+    await refreshBootstrap();
+  };
+
+  const handleCreateManualOrder = async (
+    payload: ManualOrderCreatePayload
+  ): Promise<OrderItemRecord> => {
+    const res = await fetch(apiUrl('/api/orders/manual'), {
+      method: 'POST',
+      headers: staffHeaders(),
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || 'Gagal membuat pesanan manual.');
+    }
+    const created: OrderItemRecord = data.order;
+    void persistOrderToFirestore(created).catch(() => {});
+    await refreshBootstrap();
+    return created;
   };
 
   const handleConfirmOrderPayment = async (
@@ -1186,9 +1372,7 @@ export default function App() {
   };
 
   const handleStaffAuthenticated = (session: ActiveStaffSession) => {
-    if (typeof window !== 'undefined') {
-      window.sessionStorage.setItem(STAFF_SESSION_STORAGE_KEY, session.token);
-    }
+    writeStoredStaffToken(session.token);
     setStaffSession(session);
     setAdminPreviewStorefront(false);
     if ((session.role === 'KASIR' || session.role === 'RESTOCKER') && session.branchId !== 'ALL') {
@@ -1196,6 +1380,12 @@ export default function App() {
     }
     void refreshBootstrap(session.token, null);
   };
+
+  const pendingAttentionOrderCount = orders.filter(
+    (o) =>
+      (selectedBranchId === 'ALL' || o.branchId === selectedBranchId) &&
+      (o.status === OrderStatus.PENDING || o.status === OrderStatus.PAID)
+  ).length;
 
   const showStaffLoginPage = isStaffRoute && !staffSession;
   const showCustomerStorefront = (!staffSession && !isStaffRoute) || adminPreviewStorefront;
@@ -1344,11 +1534,25 @@ export default function App() {
             </div>
           </header>
 
-          {authError && (
-            <div className="max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 pt-4">
-              <div className="bg-red-50 border border-red-200 rounded-lg p-3 text-xs text-red-800">
-                {authError}
-              </div>
+          {(authError || syncWarning) && (
+            <div className="max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 pt-4 space-y-2">
+              {authError && (
+                <div className="bg-red-50 border border-red-200 rounded-lg p-3 text-xs text-red-800">
+                  {authError}
+                </div>
+              )}
+              {syncWarning && (
+                <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 text-xs text-amber-900 flex items-center justify-between gap-2">
+                  <span>{syncWarning}</span>
+                  <button
+                    type="button"
+                    onClick={() => void refreshBootstrap()}
+                    className="px-2.5 py-1 text-xs font-semibold bg-white border border-amber-300 rounded hover:bg-amber-100 whitespace-nowrap"
+                  >
+                    Coba Lagi
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -1392,6 +1596,17 @@ export default function App() {
                   return `${activeCities.length} cabang aktif (${activeCities.slice(0, -1).join(', ')} & ${activeCities[activeCities.length - 1]}).`;
                 })()}
               </div>
+              {storeSettings.storeWhatsapp && (
+                <a
+                  href={`https://wa.me/${normalizeWaPhone(storeSettings.storeWhatsapp)}?text=${encodeURIComponent(`Halo ${storeSettings.storeName}, saya ingin bertanya mengenai produk & pemesanan.`)}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg whitespace-nowrap"
+                >
+                  <MessageSquare className="w-3.5 h-3.5" />
+                  Chat WhatsApp Toko
+                </a>
+              )}
             </div>
           </footer>
         </div>
@@ -1465,6 +1680,7 @@ export default function App() {
               variants={variants}
               stocks={stocks}
               shifts={shifts}
+              orders={orders}
               storeSettings={storeSettings}
               cashierDefaultName={staffSession.fullName}
               onOpenShift={handleOpenShift}
@@ -1647,7 +1863,12 @@ export default function App() {
                         active ? 'text-teal-700' : 'text-slate-400'
                       }`}
                     />
-                    <span className="truncate">{item.label}</span>
+                    <span className="truncate flex-1 text-left">{item.label}</span>
+                    {item.id === 'whatsapp' && pendingAttentionOrderCount > 0 && (
+                      <span className="px-1.5 py-0.5 text-[10px] font-bold font-mono bg-amber-500 text-white rounded-full">
+                        {pendingAttentionOrderCount}
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -1781,7 +2002,17 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="flex items-center gap-3 shrink-0">
+              <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void refreshBootstrap()}
+                  disabled={syncingData}
+                  title="Muat ulang data terbaru dari server"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-600 bg-slate-50 border border-slate-200 hover:bg-slate-100 rounded-md whitespace-nowrap disabled:opacity-60"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${syncingData ? 'animate-spin' : ''}`} />
+                  <span className="hidden md:inline">{syncingData ? 'Menyegarkan...' : 'Segarkan'}</span>
+                </button>
                 <div className="hidden sm:flex flex-col text-right leading-tight">
                   <span className="text-xs font-semibold text-slate-900">
                     {staffSession.fullName}
@@ -1801,9 +2032,25 @@ export default function App() {
               </div>
             </header>
 
-            {authError && (
-              <div className="mx-4 lg:mx-8 mt-4 bg-red-50 border border-red-200 rounded-md p-3 text-xs text-red-800">
-                {authError}
+            {(authError || syncWarning) && (
+              <div className="mx-4 lg:mx-8 mt-4 space-y-2">
+                {authError && (
+                  <div className="bg-red-50 border border-red-200 rounded-md p-3 text-xs text-red-800">
+                    {authError}
+                  </div>
+                )}
+                {syncWarning && (
+                  <div className="bg-amber-50 border border-amber-200 rounded-md p-3 text-xs text-amber-900 flex items-center justify-between gap-2">
+                    <span>{syncWarning}</span>
+                    <button
+                      type="button"
+                      onClick={() => void refreshBootstrap()}
+                      className="px-2.5 py-1 text-xs font-semibold bg-white border border-amber-300 rounded hover:bg-amber-100 whitespace-nowrap"
+                    >
+                      Coba Lagi
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 
@@ -1815,8 +2062,11 @@ export default function App() {
                   branches={branches}
                   selectedBranchId={selectedBranchId}
                   orders={orders}
+                  journals={journals}
                   stocks={stocks}
                   variants={variants}
+                  storeSettings={storeSettings}
+                  onNavigateSection={(sec) => setAdminNav(sec)}
                 />
               )}
               {adminNav === 'inventory' && (
@@ -1824,6 +2074,7 @@ export default function App() {
                   branches={branches}
                   selectedBranchId={selectedBranchId}
                   storeName={storeSettings.storeName}
+                  storeWhatsapp={storeSettings.storeWhatsapp}
                   variants={variants}
                   stocks={stocks}
                   movements={movements}
@@ -1833,6 +2084,8 @@ export default function App() {
                   onCreateProduct={handleCreateProduct}
                   onUpdateProduct={handleUpdateProduct}
                   onDeactivateProduct={handleDeactivateProduct}
+                  onBulkImportProducts={handleBulkImportProducts}
+                  onUpdateStockMeta={handleUpdateStockMeta}
                   onAdjustStock={handleAdjustStock}
                   onTransferStock={handleTransferStock}
                   onUpdateVariantBarcode={handleUpdateVariantBarcode}
@@ -1851,6 +2104,8 @@ export default function App() {
                   canManagePaymentsAndCancel={true}
                   onAdvanceOrderStatus={handleAdvanceOrderStatus}
                   onConfirmPayment={handleConfirmOrderPayment}
+                  onUpdateOrderShipping={handleUpdateOrderShipping}
+                  onCreateManualOrder={handleCreateManualOrder}
                   onCancelOrder={handleCancelOrder}
                   onUpdateTemplate={handleUpdateTemplate}
                   onCreateInquiry={handleCreateInquiry}
@@ -1863,6 +2118,7 @@ export default function App() {
                   branches={branches}
                   selectedBranchId={selectedBranchId}
                   storeSettings={storeSettings}
+                  orders={orders}
                   journals={journals}
                   auditLogs={auditLogs}
                   onReverseJournal={handleReverseJournal}
@@ -1872,6 +2128,8 @@ export default function App() {
               {adminNav === 'settings' && (
                 <StoreSettingsView
                   settings={storeSettings}
+                  staffToken={staffSession.token}
+                  onBackupRestored={() => refreshBootstrap()}
                   onSaveSettings={handleSaveStoreSettings}
                   onResetDemoStore={handleResetDemoStore}
                 />
@@ -1895,6 +2153,7 @@ export default function App() {
                   variants={variants}
                   stocks={stocks}
                   shifts={shifts}
+                  orders={orders}
                   storeSettings={storeSettings}
                   cashierDefaultName={staffSession.fullName}
                   hasBottomNav={true}
@@ -1929,12 +2188,17 @@ export default function App() {
                     key={tab.id}
                     type="button"
                     onClick={() => setAdminNav(tab.id)}
-                    className={`flex flex-col items-center justify-center py-1 rounded-xl text-[11px] font-semibold transition-colors ${
+                    className={`relative flex flex-col items-center justify-center py-1 rounded-xl text-[11px] font-semibold transition-colors ${
                       active ? 'text-teal-700 bg-teal-50' : 'text-slate-500 hover:text-slate-900'
                     }`}
                   >
                     <Icon className="w-4 h-4 mb-0.5" />
                     <span>{tab.label}</span>
+                    {tab.id === 'whatsapp' && pendingAttentionOrderCount > 0 && (
+                      <span className="absolute top-0.5 right-2 min-w-[16px] h-4 px-1 text-[9px] font-bold bg-amber-500 text-white rounded-full flex items-center justify-center">
+                        {pendingAttentionOrderCount}
+                      </span>
+                    )}
                   </button>
                 );
               })}
