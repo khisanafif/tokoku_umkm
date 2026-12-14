@@ -101,6 +101,11 @@ export function createApp(options: CreateAppOptions = {}): NiagaOmniAppBundle {
     windowMs: 15 * 60 * 1000,
   });
 
+  const publicGeoRateLimiter = new SlidingWindowRateLimiter({
+    maxAttempts: 45,
+    windowMs: 15 * 60 * 1000,
+  });
+
   const businessService = new BusinessService(persistentStore);
 
   const app = express();
@@ -228,6 +233,25 @@ export function createApp(options: CreateAppOptions = {}): NiagaOmniAppBundle {
       res.setHeader('Retry-After', String(check.retryAfterSeconds));
       return res.status(429).json({
         error: 'Terlalu banyak pencarian pesanan. Coba lagi beberapa menit lagi.',
+        retryAfterSeconds: check.retryAfterSeconds,
+      });
+    }
+    return next();
+  });
+
+  // Rate-limit public geocoding & distance estimation
+  app.use('/api/geo/estimate', (req, res, next) => {
+    if (req.method !== 'POST') return next();
+    const forwarded = req.headers['x-forwarded-for'];
+    const ip =
+      typeof forwarded === 'string' && forwarded.trim()
+        ? forwarded.split(',')[0].trim()
+        : req.ip || req.socket.remoteAddress || 'unknown';
+    const check = publicGeoRateLimiter.recordFailure(`geo:${ip}`);
+    if (!check.allowed) {
+      res.setHeader('Retry-After', String(check.retryAfterSeconds));
+      return res.status(429).json({
+        error: 'Terlalu banyak permintaan cek jarak alamat. Coba lagi beberapa saat atau gunakan jarak manual.',
         retryAfterSeconds: check.retryAfterSeconds,
       });
     }

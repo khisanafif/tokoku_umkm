@@ -13,6 +13,7 @@ import {
 import { ConfirmDialog } from './ConfirmDialog';
 import { GoogleSignInButton } from './GoogleSignInButton';
 import { apiUrl } from '../lib/apiClient';
+import { isCustomFirebaseGoogleEnabled } from '../lib/firebase';
 import {
   addBranchTabToSpreadsheet,
   createOmnichannelMasterSpreadsheet,
@@ -83,8 +84,10 @@ export function IntegrationsSchemaView({
     enumCount: number;
     decimalCount: number;
   } | null>(null);
+  const [schemaError, setSchemaError] = useState<string | null>(null);
   const [schemaSearch, setSchemaSearch] = useState('');
   const [copied, setCopied] = useState(false);
+  const googleWorkspaceConfigured = isCustomFirebaseGoogleEnabled();
 
   // Google Sheets state (persisted locally so Admin keeps linked Spreadsheet ID)
   const [spreadsheetId, setSpreadsheetId] = useState(() =>
@@ -132,15 +135,21 @@ export function IntegrationsSchemaView({
   }, [formId]);
 
   useEffect(() => {
+    setSchemaError(null);
     fetch(apiUrl('/api/prisma-schema'), {
       headers: { Authorization: `Bearer ${staffToken}` },
     })
-      .then((res) => res.json())
-      .then((data) => {
+      .then(async (res) => {
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data.error || 'Skema Prisma tidak tersedia pada runtime ini.');
+        }
         if (data.schema) setSchemaData(data);
       })
-      .catch(() => {
-        // handled silently
+      .catch((err) => {
+        setSchemaError(
+          err instanceof Error ? err.message : 'Gagal memuat skema Prisma dari server.'
+        );
       });
   }, [staffToken]);
 
@@ -605,7 +614,7 @@ export function IntegrationsSchemaView({
               </div>
             </div>
             <pre className="p-5 text-xs font-mono bg-slate-950 text-slate-100 overflow-x-auto max-h-[540px] overflow-y-auto leading-relaxed">
-              {filteredSchemaLines || 'Memuat apps/api/prisma/schema.prisma...'}
+              {filteredSchemaLines || schemaError || 'Memuat apps/api/prisma/schema.prisma...'}
             </pre>
           </div>
         </div>
@@ -620,10 +629,14 @@ export function IntegrationsSchemaView({
               <p className="text-xs text-slate-500 mt-0.5">
                 {accessToken && userEmail
                   ? `Terhubung sebagai ${userEmail}. Semua mutasi data Google memerlukan konfirmasi eksplisit.`
-                  : 'Masuk dengan Google untuk menyinkronkan stok 2-arah ke Sheets, backup ke Drive, dan membuat Form Pre-Order.'}
+                  : googleWorkspaceConfigured
+                    ? 'Masuk dengan Google untuk menyinkronkan stok 2-arah ke Sheets, backup ke Drive, dan membuat Form Pre-Order.'
+                    : 'Integrasi Google Workspace bersifat opsional (memerlukan konfigurasi VITE_FIREBASE_*). Fitur Impor/Ekspor CSV di Inventaris & Backup/Restore JSON di Pengaturan Toko sudah aktif penuh tanpa Google.'}
               </p>
             </div>
-            {!accessToken && <GoogleSignInButton onClick={onGoogleSignIn} />}
+            {!accessToken && googleWorkspaceConfigured && (
+              <GoogleSignInButton onClick={onGoogleSignIn} />
+            )}
           </div>
 
           {workspaceNotice && (

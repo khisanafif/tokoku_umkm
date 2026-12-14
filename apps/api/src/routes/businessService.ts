@@ -229,9 +229,10 @@ export class BusinessService {
           ? snap.stocks.filter((s) => s.branchId === branchScope)
           : snap.stocks
         ).map(sanitizeStockForNonAdmin),
-        orders: branchScope
+        orders: (branchScope
           ? snap.orders.filter((o) => o.branchId === branchScope)
-          : snap.orders,
+          : snap.orders
+        ).map(sanitizeOrderForCustomer),
         shifts: branchScope
           ? snap.shifts.filter((s) => s.branchId === branchScope)
           : snap.shifts,
@@ -257,9 +258,10 @@ export class BusinessService {
           ? snap.stocks.filter((s) => s.branchId === branchScope)
           : snap.stocks
         ).map(sanitizeStockForNonAdmin),
-        orders: branchScope
+        orders: (branchScope
           ? snap.orders.filter((o) => o.branchId === branchScope)
-          : snap.orders,
+          : snap.orders
+        ).map(sanitizeOrderForCustomer),
         shifts: [],
         movements: [],
         journals: [],
@@ -778,11 +780,24 @@ export class BusinessService {
       const idx = draft.branches.findIndex((b) => b.id === branchId);
       if (idx === -1) throw new Error('Cabang tidak ditemukan.');
       const existing = draft.branches[idx];
+      const nextCode = patch.code ? patch.code.trim().toUpperCase() : existing.code;
+      if (
+        nextCode !== existing.code &&
+        draft.branches.some((b, i) => i !== idx && b.code.toUpperCase() === nextCode)
+      ) {
+        throw new Error(`Kode cabang "${nextCode}" sudah digunakan cabang lain.`);
+      }
+      if (patch.isActive === false && existing.isActive) {
+        const otherActiveCount = draft.branches.filter((b, i) => i !== idx && b.isActive).length;
+        if (otherActiveCount === 0) {
+          throw new Error('Minimal harus ada 1 cabang aktif agar toko tetap dapat beroperasi.');
+        }
+      }
       const updated: BranchItem = {
         ...existing,
         ...patch,
         id: existing.id,
-        code: patch.code ? patch.code.trim().toUpperCase() : existing.code,
+        code: nextCode,
       };
       draft.branches[idx] = updated;
       appendAuditDraft(
@@ -971,9 +986,11 @@ export class BusinessService {
         input.deliveryMethod,
         input.distanceKm ?? 0,
         draft.storeSettings,
-        input.manualShippingCost !== undefined || input.shippingNote
+        staffSession && (input.manualShippingCost !== undefined || input.shippingNote)
           ? { cost: input.manualShippingCost, shippingNote: input.shippingNote }
-          : undefined
+          : input.shippingNote
+            ? { shippingNote: input.shippingNote }
+            : undefined
       );
 
       const taxTotal = calculateOptionalTax(decSub(itemsSubtotal, discountTotal), draft.storeSettings);

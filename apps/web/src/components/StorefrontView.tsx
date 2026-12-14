@@ -1023,7 +1023,7 @@ export function StorefrontView({
               <p className="text-sm text-slate-500 mt-1">
                 {customerUser?.email
                   ? `Riwayat pesanan untuk akun ${customerUser.email}`
-                  : 'Pantau status pesanan Anda atau masuk dengan Gmail agar tersimpan otomatis.'}
+                  : 'Pantau status pesanan Anda atau masuk dengan akun pelanggan agar riwayat tersimpan otomatis.'}
               </p>
             </div>
             <button

@@ -1093,27 +1093,29 @@ export function WhatsAppView({
             </select>
           </div>
 
-          <div className="flex gap-2">
-            <label htmlFor="ai-tpl-prompt" className="sr-only">
-              Instruksi draf template Gemini
-            </label>
-            <input
-              id="ai-tpl-prompt"
-              type="text"
-              value={draftInstruction}
-              onChange={(e) => setDraftInstruction(e.target.value)}
-              className="flex-1 px-3 py-1.5 text-xs border border-slate-300 rounded-md"
-            />
-            <button
-              type="button"
-              disabled={draftLoading}
-              onClick={handleDraftWithGemini}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-md whitespace-nowrap disabled:opacity-60"
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              {draftLoading ? 'Menyusun...' : 'Draf Gemini'}
-            </button>
-          </div>
+          {canManagePaymentsAndCancel && (
+            <div className="flex gap-2">
+              <label htmlFor="ai-tpl-prompt" className="sr-only">
+                Instruksi draf template Gemini
+              </label>
+              <input
+                id="ai-tpl-prompt"
+                type="text"
+                value={draftInstruction}
+                onChange={(e) => setDraftInstruction(e.target.value)}
+                className="flex-1 px-3 py-1.5 text-xs border border-slate-300 rounded-md"
+              />
+              <button
+                type="button"
+                disabled={draftLoading}
+                onClick={handleDraftWithGemini}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-md whitespace-nowrap disabled:opacity-60"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                {draftLoading ? 'Menyusun...' : 'Draf Gemini'}
+              </button>
+            </div>
+          )}
           {draftError && <p className="text-xs text-red-700">{draftError}</p>}
 
           {activeTemplate && (
@@ -1121,29 +1123,33 @@ export function WhatsAppView({
               <textarea
                 aria-label="Isi template pesan WhatsApp"
                 rows={9}
+                readOnly={!canManagePaymentsAndCancel}
                 value={templateDraft}
                 onChange={(e) => {
+                  if (!canManagePaymentsAndCancel) return;
                   setDraftError(null);
                   setTemplateDraft(e.target.value);
                 }}
-                className="w-full p-3 text-xs font-mono border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
+                className={`w-full p-3 text-xs font-mono border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600 ${
+                  !canManagePaymentsAndCancel ? 'bg-slate-50 text-slate-700' : ''
+                }`}
               />
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-1">
-                  {['{{customer_name}}', '{{order_code}}', '{{grand_total}}', '{{awb_number}}'].map(
-                    (ph) => (
-                      <button
-                        key={ph}
-                        type="button"
-                        onClick={() => setTemplateDraft((prev) => `${prev}${prev.endsWith(' ') ? '' : ' '}${ph}`)}
-                        className="px-1.5 py-0.5 text-[10px] font-mono text-slate-600 bg-slate-100 hover:bg-slate-200 rounded"
-                      >
-                        {ph}
-                      </button>
-                    )
-                  )}
-                </div>
-                {canManagePaymentsAndCancel && (
+              {canManagePaymentsAndCancel && (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1">
+                    {['{{customer_name}}', '{{order_code}}', '{{grand_total}}', '{{awb_number}}'].map(
+                      (ph) => (
+                        <button
+                          key={ph}
+                          type="button"
+                          onClick={() => setTemplateDraft((prev) => `${prev}${prev.endsWith(' ') ? '' : ' '}${ph}`)}
+                          className="px-1.5 py-0.5 text-[10px] font-mono text-slate-600 bg-slate-100 hover:bg-slate-200 rounded"
+                        >
+                          {ph}
+                        </button>
+                      )
+                    )}
+                  </div>
                   <button
                     type="button"
                     disabled={templateSaving || !templateDirty}
@@ -1157,8 +1163,8 @@ export function WhatsAppView({
                     )}
                     {templateSaving ? 'Menyimpan...' : templateDirty ? 'Simpan Template' : 'Tersimpan'}
                   </button>
-                )}
-              </div>
+                </div>
+              )}
             </div>
           )}
         </div>
