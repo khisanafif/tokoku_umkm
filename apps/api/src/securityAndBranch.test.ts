@@ -11,6 +11,7 @@ import {
   SalesChannel,
 } from '@tokoku/shared/enums';
 import { buildTrialBalance } from '@tokoku/shared/financial';
+import { computeRoadDistanceKm } from './routes/geoHelper';
 import { PersistentStore } from './persistentStore';
 import { BusinessService } from './routes/businessService';
 import { StaffAuthStore, type StaffSessionInfo } from './staffAuth';
@@ -618,4 +619,14 @@ test('Manual WhatsApp order creation, stock meta update, CSV bulk import, and sa
   } finally {
     if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
   }
+});
+
+test('computeRoadDistanceKm computes realistic road-adjusted km between Jakarta coordinates', async () => {
+  // Monas (-6.1754, 106.8272) to Senayan (-6.2275, 106.8018) ~ 6.4 km straight, ~ 8.0 km road
+  const res = await computeRoadDistanceKm(-6.1754, 106.8272, -6.2275, 106.8018);
+  assert.ok(res.distanceKm >= 5 && res.distanceKm <= 12, `Expected 5-12 km, got ${res.distanceKm}`);
+  assert.ok(res.source === 'OSRM_ROAD' || res.source === 'HAVERSINE_ESTIMATE');
+
+  const samePoint = await computeRoadDistanceKm(-6.2, 106.8, -6.2, 106.8);
+  assert.equal(samePoint.distanceKm, 0.1);
 });

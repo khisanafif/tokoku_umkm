@@ -401,6 +401,8 @@ export class BusinessService {
       storeWhatsapp: string;
       bankAccountInfo?: string;
       operatingHours?: string;
+      latitude?: number;
+      longitude?: number;
     },
     session: StaffSessionInfo
   ): { storeSettings: StoreSettings; branch: BranchItem } {
@@ -420,8 +422,8 @@ export class BusinessService {
         address: input.branchAddress.trim(),
         phone: normalizedWa,
         whatsappOfficialNo: normalizedWa,
-        latitude: -6.2,
-        longitude: 106.8,
+        latitude: input.latitude ?? -6.2,
+        longitude: input.longitude ?? 106.8,
         valuationMethod: ValuationMethod.FIFO,
         googleSheetTabName: `Stok_${cityCode}01`,
         isActive: true,

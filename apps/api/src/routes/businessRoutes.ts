@@ -8,9 +8,15 @@ import {
   SalesChannel,
   ValuationMethod,
 } from '@tokoku/shared/enums';
+import { calculateHaversineKm } from '@tokoku/shared/engine';
 import type { PersistentStore } from '../persistentStore';
 import type { StaffAuthStore } from '../staffAuth';
 import type { BusinessService } from './businessService';
+import {
+  computeRoadDistanceKm,
+  geocodeIndonesianAddress,
+  reverseGeocodeIndonesianCoords,
+} from './geoHelper';
 import {
   optionalStaff,
   requireStaff,
@@ -209,6 +215,97 @@ export function createBusinessRouter(
   const runWrite = <T>(fn: () => T): Promise<T> =>
     store ? store.runAtomic(fn) : Promise.resolve().then(fn);
 
+  // Real-Time Address Geocoding & Road Distance Estimator (OpenStreetMap Nominatim + OSRM)
+  router.post('/geo/estimate', async (req, res) => {
+    const schema = z.object({
+      address: z.string().max(300).optional(),
+      cityHint: z.string().max(80).optional(),
+      latitude: z.number().min(-90).max(90).optional(),
+      longitude: z.number().min(-180).max(180).optional(),
+      branchId: z.string().max(64).optional(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Format alamat atau koordinat tidak valid.' });
+    }
+
+    const { address, cityHint, branchId } = parsed.data;
+    let latitude = parsed.data.latitude;
+    let longitude = parsed.data.longitude;
+    let matchedAddress: string | null = null;
+
+    const snap = store ? store.getSnapshot() : null;
+    const activeBranches = (snap?.branches ?? []).filter((b) => b.isActive);
+    const requestedBranch =
+      activeBranches.find((b) => b.id === branchId) ??
+      snap?.branches.find((b) => b.id === branchId) ??
+      activeBranches[0] ??
+      snap?.branches[0];
+
+    if (latitude !== undefined && longitude !== undefined) {
+      matchedAddress = await reverseGeocodeIndonesianCoords(latitude, longitude);
+    } else if (address && address.trim().length >= 3) {
+      const geo = await geocodeIndonesianAddress(
+        address.trim(),
+        cityHint?.trim() || requestedBranch?.city
+      );
+      if (!geo) {
+        return res.status(404).json({
+          error:
+            'Alamat belum ditemukan di peta. Coba sertakan nama jalan, kelurahan/kecamatan, dan kota (atau gunakan tombol GPS).',
+        });
+      }
+      latitude = geo.latitude;
+      longitude = geo.longitude;
+      matchedAddress = geo.displayName;
+    } else {
+      return res.status(400).json({
+        error: 'Masukkan alamat minimal 3 karakter atau aktifkan GPS terlebih dahulu.',
+      });
+    }
+
+    // Find nearest active branch by coordinates
+    let nearestBranch = requestedBranch;
+    if (activeBranches.length > 0) {
+      nearestBranch = [...activeBranches].sort(
+        (a, b) =>
+          calculateHaversineKm(latitude!, longitude!, a.latitude, a.longitude) -
+          calculateHaversineKm(latitude!, longitude!, b.latitude, b.longitude)
+      )[0];
+    }
+
+    const targetBranch = requestedBranch ?? nearestBranch;
+    let distanceKm = 0;
+    let distanceSource: 'OSRM_ROAD' | 'HAVERSINE_ESTIMATE' = 'HAVERSINE_ESTIMATE';
+    let durationMinutes: number | undefined;
+
+    if (targetBranch) {
+      const road = await computeRoadDistanceKm(
+        targetBranch.latitude,
+        targetBranch.longitude,
+        latitude,
+        longitude
+      );
+      distanceKm = road.distanceKm;
+      distanceSource = road.source;
+      durationMinutes = road.durationMinutes;
+    }
+
+    return res.json({
+      latitude,
+      longitude,
+      matchedAddress: matchedAddress ?? address?.trim() ?? '',
+      branchId: targetBranch?.id ?? null,
+      branchName: targetBranch?.name ?? null,
+      branchCity: targetBranch?.city ?? null,
+      nearestBranchId: nearestBranch?.id ?? null,
+      nearestBranchName: nearestBranch?.name ?? null,
+      distanceKm,
+      distanceSource,
+      durationMinutes,
+    });
+  });
+
   // Bootstrap initial data scoped to role / branch / customer identity
   router.get('/bootstrap', optionalStaff(staffAuth), (req, res) => {
     const session = (req as StaffAuthenticatedRequest).staffSession;
@@ -305,7 +402,21 @@ export function createBusinessRouter(
     }
     try {
       const session = (req as StaffAuthenticatedRequest).staffSession!;
-      const result = await runWrite(() => service.resetDemoToCleanStore(parsed.data, session));
+      // Best-effort geocode so new UMKM branches outside Jakarta get real shipping coordinates
+      const geo = await geocodeIndonesianAddress(
+        parsed.data.branchAddress,
+        parsed.data.branchCity
+      );
+      const result = await runWrite(() =>
+        service.resetDemoToCleanStore(
+          {
+            ...parsed.data,
+            latitude: geo?.latitude,
+            longitude: geo?.longitude,
+          },
+          session
+        )
+      );
       res.json(result);
     } catch (err) {
       res.status(400).json({

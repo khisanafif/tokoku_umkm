@@ -6,6 +6,7 @@ import {
   Download,
   Edit3,
   Loader2,
+  MapPin,
   Package,
   Plus,
   Power,
@@ -21,6 +22,7 @@ import type { BarcodeSourceType } from '@tokoku/shared/barcode';
 import { ProductLabelModal } from './ProductLabelModal';
 import { CameraBarcodeScannerModal } from './CameraBarcodeScannerModal';
 import { compressImageFileToDataUrl } from '../lib/imageUpload';
+import { apiUrl } from '../lib/apiClient';
 import { parseCsvLine, parseCsvNumber, stripUtf8Bom } from '../lib/csvImport';
 import type {
   BranchItem,
@@ -211,6 +213,7 @@ export function InventoryView({
   const [branchHours, setBranchHours] = useState('09:00–21:00 WIB');
   const [branchLat, setBranchLat] = useState('-6.2000');
   const [branchLon, setBranchLon] = useState('106.8166');
+  const [branchGeoBusy, setBranchGeoBusy] = useState(false);
   const [branchValuation, setBranchValuation] = useState<ValuationMethod>(
     ValuationMethod.FIFO
   );
@@ -576,6 +579,37 @@ export function InventoryView({
     setBranchValuation(b.valuationMethod);
     setShowAddBranch(true);
     setActiveTab('BRANCHES');
+  };
+
+  const handleAutoLocateBranchCoords = async () => {
+    const query = [branchAddress.trim(), branchCity.trim()].filter(Boolean).join(', ');
+    if (query.length < 3) {
+      setErrorMsg('Isi alamat atau kota cabang terlebih dahulu untuk mendeteksi koordinat.');
+      return;
+    }
+    setBranchGeoBusy(true);
+    setErrorMsg(null);
+    setFeedback(null);
+    try {
+      const res = await fetch(apiUrl('/api/geo/estimate'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ address: query, cityHint: branchCity.trim() || undefined }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Koordinat alamat cabang tidak ditemukan.');
+      }
+      if (typeof data.latitude === 'number' && typeof data.longitude === 'number') {
+        setBranchLat(data.latitude.toFixed(6));
+        setBranchLon(data.longitude.toFixed(6));
+        setFeedback(`Koordinat cabang ditemukan: ${data.matchedAddress || query}`);
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Gagal mendeteksi koordinat cabang.');
+    } finally {
+      setBranchGeoBusy(false);
+    }
   };
 
   const handleBranchSubmit = async (e: React.FormEvent) => {
@@ -1222,9 +1256,24 @@ export function InventoryView({
                   </select>
                 </div>
                 <div className="md:col-span-2">
-                  <label htmlFor="br-address" className="block text-xs font-medium text-slate-700 mb-1">
-                    Alamat Lengkap
-                  </label>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label htmlFor="br-address" className="block text-xs font-medium text-slate-700">
+                      Alamat Lengkap
+                    </label>
+                    <button
+                      type="button"
+                      disabled={branchGeoBusy}
+                      onClick={() => void handleAutoLocateBranchCoords()}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded disabled:opacity-50"
+                    >
+                      {branchGeoBusy ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <MapPin className="w-3 h-3" />
+                      )}
+                      {branchGeoBusy ? 'Mencari...' : 'Deteksi Koordinat Otomatis'}
+                    </button>
+                  </div>
                   <input
                     id="br-address"
                     type="text"

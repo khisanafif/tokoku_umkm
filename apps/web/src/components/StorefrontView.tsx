@@ -5,6 +5,7 @@ import {
   Coffee,
   Gauge,
   Loader2,
+  LocateFixed,
   MapPin,
   MessageSquare,
   Package,
@@ -222,7 +223,20 @@ export function StorefrontView({
     null
   );
   const [gpsBusy, setGpsBusy] = useState(false);
+  const [geoLoading, setGeoLoading] = useState(false);
+  const [geoError, setGeoError] = useState<string | null>(null);
+  const [geoEstimate, setGeoEstimate] = useState<{
+    distanceKm: number;
+    matchedAddress: string;
+    source: 'OSRM_ROAD' | 'HAVERSINE_ESTIMATE';
+    durationMinutes?: number;
+    nearestBranchId?: string | null;
+    nearestBranchName?: string | null;
+    via: 'ADDRESS' | 'GPS';
+  } | null>(null);
+  const [showManualDistance, setShowManualDistance] = useState(false);
   const [manualDistanceKm, setManualDistanceKm] = useState<string>('3');
+  const lastEstimatedKeyRef = useRef<string>('');
   const [cart, setCart] = useState<CartItem[]>(() => loadSavedCart());
   const [customerName, setCustomerName] = useState('');
   const [customerWhatsapp, setCustomerWhatsapp] = useState('');
@@ -329,11 +343,78 @@ export function StorefrontView({
     }
   }, [activeBranches, branches, selectedBranchId]);
 
+  const estimateDistanceFromAddress = async (
+    rawAddress: string,
+    branchIdOverride?: string
+  ) => {
+    const clean = rawAddress.trim();
+    if (clean.length < 3) {
+      setGeoError('Masukkan alamat minimal 3 karakter (mis. nama jalan / kecamatan / kota).');
+      return;
+    }
+    const targetBranchId = branchIdOverride ?? selectedBranchId;
+    const reqKey = `ADDR:${targetBranchId}:${clean.toLowerCase()}`;
+    lastEstimatedKeyRef.current = reqKey;
+    setGeoLoading(true);
+    setGeoError(null);
+    try {
+      const res = await fetch(apiUrl('/api/geo/estimate'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          address: clean,
+          branchId: targetBranchId || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setGeoEstimate(null);
+        setShowManualDistance(true);
+        setGeoError(
+          data.error ||
+            'Alamat belum terdeteksi di peta. Anda tetap bisa mengisi perkiraan jarak manual.'
+        );
+        return;
+      }
+      if (typeof data.latitude === 'number' && typeof data.longitude === 'number') {
+        setGpsCoords({
+          lat: data.latitude,
+          lon: data.longitude,
+          label: data.matchedAddress || clean,
+        });
+      }
+      const km = Math.max(0.1, Number(data.distanceKm) || 0.1);
+      setGeoEstimate({
+        distanceKm: km,
+        matchedAddress: data.matchedAddress || clean,
+        source: data.distanceSource === 'OSRM_ROAD' ? 'OSRM_ROAD' : 'HAVERSINE_ESTIMATE',
+        durationMinutes: typeof data.durationMinutes === 'number' ? data.durationMinutes : undefined,
+        nearestBranchId: data.nearestBranchId ?? null,
+        nearestBranchName: data.nearestBranchName ?? null,
+        via: 'ADDRESS',
+      });
+      setManualDistanceKm(String(km));
+      setShowManualDistance(false);
+      setGeoError(null);
+    } catch {
+      setShowManualDistance(true);
+      setGeoError(
+        'Gagal menghitung jarak otomatis. Periksa koneksi atau atur perkiraan jarak manual.'
+      );
+    } finally {
+      setGeoLoading(false);
+    }
+  };
+
   const handleUseMyGps = () => {
-    if (typeof navigator === 'undefined' || !navigator.geolocation) return;
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setGeoError('Browser Anda tidak mendukung GPS otomatis.');
+      return;
+    }
     setGpsBusy(true);
+    setGeoError(null);
     navigator.geolocation.getCurrentPosition(
-      (pos) => {
+      async (pos) => {
         const coords = {
           lat: pos.coords.latitude,
           lon: pos.coords.longitude,
@@ -351,18 +432,71 @@ export function StorefrontView({
             isPreorder: c.variant.isPreorder,
           }))
         );
+        const targetBranchId = nearest?.branch.id ?? selectedBranchId;
         if (nearest) {
           setSelectedBranchId(nearest.branch.id);
-          setManualDistanceKm(String(Math.max(1, Math.round(nearest.distanceKm))));
+          setManualDistanceKm(String(Math.max(0.1, Math.round(nearest.distanceKm * 10) / 10)));
         }
-        setGpsBusy(false);
+
+        // Fetch real road distance + reverse-geocoded Indonesian street address
+        try {
+          const res = await fetch(apiUrl('/api/geo/estimate'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              latitude: coords.lat,
+              longitude: coords.lon,
+              branchId: targetBranchId || undefined,
+            }),
+          });
+          if (res.ok) {
+            const data = await res.json();
+            const km = Math.max(0.1, Number(data.distanceKm) || nearest?.distanceKm || 1);
+            const matchedAddr = typeof data.matchedAddress === 'string' ? data.matchedAddress : '';
+            setGeoEstimate({
+              distanceKm: km,
+              matchedAddress: matchedAddr || 'Lokasi GPS Anda',
+              source: data.distanceSource === 'OSRM_ROAD' ? 'OSRM_ROAD' : 'HAVERSINE_ESTIMATE',
+              durationMinutes:
+                typeof data.durationMinutes === 'number' ? data.durationMinutes : undefined,
+              nearestBranchId: data.nearestBranchId ?? null,
+              nearestBranchName: data.nearestBranchName ?? null,
+              via: 'GPS',
+            });
+            setManualDistanceKm(String(km));
+            setShowManualDistance(false);
+            if (matchedAddr && !shippingAddress.trim()) {
+              setShippingAddress(matchedAddr);
+              lastEstimatedKeyRef.current = `ADDR:${targetBranchId}:${matchedAddr.toLowerCase()}`;
+            }
+          }
+        } catch {
+          // Keep Haversine GPS fallback
+        } finally {
+          setGpsBusy(false);
+        }
       },
       () => {
         setGpsBusy(false);
+        setGeoError('Izin lokasi GPS ditolak. Ketik alamat Anda lalu klik "Hitung Jarak".');
       },
       { enableHighAccuracy: false, timeout: 8000 }
     );
   };
+
+  // Auto-estimate distance shortly after buyer finishes typing a real address in checkout
+  useEffect(() => {
+    if (!cartOpen) return;
+    const clean = shippingAddress.trim();
+    if (clean.length < 8) return;
+    const reqKey = `ADDR:${selectedBranchId}:${clean.toLowerCase()}`;
+    if (lastEstimatedKeyRef.current === reqKey) return;
+    const timer = window.setTimeout(() => {
+      void estimateDistanceFromAddress(clean, selectedBranchId);
+    }, 950);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shippingAddress, selectedBranchId, cartOpen]);
 
   const categories = useMemo(() => {
     const base =
@@ -493,9 +627,11 @@ export function StorefrontView({
   const activeDistanceKm =
     deliveryMethod === 'PICKUP'
       ? 0
-      : gpsCoords
-        ? (routedCandidate?.distanceKm ?? 3)
-        : Math.max(0, Number(manualDistanceKm) || 0);
+      : !showManualDistance && geoEstimate
+        ? geoEstimate.distanceKm
+        : !showManualDistance && gpsCoords
+          ? (routedCandidate?.distanceKm ?? Math.max(0, Number(manualDistanceKm) || 0))
+          : Math.max(0, Number(manualDistanceKm) || 0);
 
   const umkmShipping = useMemo(() => {
     return calculateUmkmShippingFee(deliveryMethod, activeDistanceKm, storeSettings);
@@ -1617,63 +1753,181 @@ export function StorefrontView({
                     ))}
                   </div>
 
-                  {/* Clean Shipping Info */}
-                  <div className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-2">
-                    <div>
-                      Diproses oleh <strong className="text-slate-900">{activeFulfillmentBranch.name}</strong> ({activeFulfillmentBranch.city})
-                      {gpsCoords ? ` · ${activeDistanceKm} km via GPS` : ''}.
-                    </div>
-                    {deliveryMethod !== 'PICKUP' && !gpsCoords && (
-                      <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-200">
-                        <label htmlFor="checkout-distance-km" className="text-[11px] text-slate-600">
-                          Perkiraan jarak ke cabang (km):
+                  {/* Buyer Details -> Address & Live Distance -> Delivery Method -> Payment */}
+                  <div className="space-y-3.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label htmlFor="checkout-name" className="block text-xs font-medium text-slate-700 mb-1">
+                          Nama Penerima
                         </label>
                         <input
-                          id="checkout-distance-km"
-                          type="number"
-                          min="0"
-                          max="100"
-                          value={manualDistanceKm}
-                          onChange={(e) => setManualDistanceKm(e.target.value)}
-                          className="w-20 px-2 py-1 text-xs bg-white border border-slate-300 rounded font-mono text-right"
+                          id="checkout-name"
+                          type="text"
+                          required
+                          value={customerName}
+                          onChange={(e) => setCustomerName(e.target.value)}
+                          placeholder="Nama lengkap Anda"
+                          className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
                         />
                       </div>
-                    )}
-                  </div>
+                      <div>
+                        <label htmlFor="checkout-wa" className="block text-xs font-medium text-slate-700 mb-1">
+                          Nomor WhatsApp
+                        </label>
+                        <input
+                          id="checkout-wa"
+                          type="text"
+                          required
+                          value={customerWhatsapp}
+                          onChange={(e) => setCustomerWhatsapp(e.target.value)}
+                          placeholder="081234567890"
+                          className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono"
+                        />
+                      </div>
+                    </div>
 
-                  {/* Simple Buyer Details */}
-                  <div className="space-y-3">
-                    <div>
-                      <label htmlFor="checkout-name" className="block text-xs font-medium text-slate-700 mb-1">
-                        Nama Penerima
-                      </label>
-                      <input
-                        id="checkout-name"
-                        type="text"
-                        required
-                        value={customerName}
-                        onChange={(e) => setCustomerName(e.target.value)}
-                        placeholder="Nama lengkap Anda"
-                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                    {/* Step 1: Alamat & Estimasi Jarak Otomatis SEBELUM Pilih Pengiriman */}
+                    <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label
+                          htmlFor="checkout-address"
+                          className="text-xs font-semibold text-slate-800"
+                        >
+                          Alamat Pengiriman{' '}
+                          {deliveryMethod === 'PICKUP' && (
+                            <span className="font-normal text-slate-500">(Opsional untuk Ambil di Toko)</span>
+                          )}
+                        </label>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={gpsBusy || geoLoading}
+                            onClick={handleUseMyGps}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-teal-800 bg-white hover:bg-teal-50 border border-teal-200 rounded-md disabled:opacity-50"
+                          >
+                            <LocateFixed className="w-3 h-3" />
+                            {gpsBusy ? 'Mencari GPS...' : 'Pakai GPS'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={geoLoading || shippingAddress.trim().length < 3}
+                            onClick={() => void estimateDistanceFromAddress(shippingAddress)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md disabled:opacity-50"
+                          >
+                            {geoLoading ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <MapPin className="w-3 h-3" />
+                            )}
+                            {geoLoading ? 'Menghitung...' : 'Hitung Jarak'}
+                          </button>
+                        </div>
+                      </div>
+
+                      <textarea
+                        id="checkout-address"
+                        rows={2}
+                        required={deliveryMethod !== 'PICKUP'}
+                        value={shippingAddress}
+                        onChange={(e) => {
+                          setShippingAddress(e.target.value);
+                          setGeoError(null);
+                        }}
+                        placeholder={`Contoh: Jl. Sudirman No. 15, Kec. ..., ${activeFulfillmentBranch.city}`}
+                        className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600"
                       />
+
+                      {/* Live Distance Result & Branch Info */}
+                      <div className="text-[11px] text-slate-600 space-y-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                          <span>
+                            Cabang pengirim:{' '}
+                            <strong className="text-slate-900">{activeFulfillmentBranch.name}</strong>{' '}
+                            ({activeFulfillmentBranch.city})
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setShowManualDistance((prev) => !prev)}
+                            className="text-teal-700 hover:underline font-medium"
+                          >
+                            {showManualDistance ? 'Sembunyikan input manual' : 'Ubah jarak manual'}
+                          </button>
+                        </div>
+
+                        {geoEstimate && !showManualDistance && (
+                          <div className="bg-teal-50/80 border border-teal-200 rounded-lg px-2.5 py-2 text-teal-950 space-y-1">
+                            <div className="flex items-center justify-between gap-2 font-semibold">
+                              <span>
+                                Jarak terdeteksi: <span className="font-mono">{geoEstimate.distanceKm} km</span>
+                                {geoEstimate.durationMinutes
+                                  ? ` (~${geoEstimate.durationMinutes} mnt)`
+                                  : ''}
+                              </span>
+                              <span className="text-[10px] font-medium px-1.5 py-0.5 bg-white border border-teal-200 rounded text-teal-800">
+                                {geoEstimate.source === 'OSRM_ROAD'
+                                  ? 'Rute Jalan'
+                                  : geoEstimate.via === 'GPS'
+                                    ? 'GPS'
+                                    : 'Peta'}
+                              </span>
+                            </div>
+                            <p className="text-[10px] text-teal-800 line-clamp-2">
+                              Titik peta: {geoEstimate.matchedAddress}
+                            </p>
+                            {geoEstimate.nearestBranchId &&
+                              geoEstimate.nearestBranchId !== activeFulfillmentBranch.id &&
+                              geoEstimate.nearestBranchName && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const nextId = geoEstimate.nearestBranchId!;
+                                    setSelectedBranchId(nextId);
+                                    void estimateDistanceFromAddress(shippingAddress, nextId);
+                                  }}
+                                  className="text-[11px] font-semibold text-teal-800 underline hover:text-teal-950"
+                                >
+                                  Pindah ke cabang lebih dekat: {geoEstimate.nearestBranchName} →
+                                </button>
+                              )}
+                          </div>
+                        )}
+
+                        {geoError && (
+                          <div className="bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 text-amber-900">
+                            {geoError}
+                          </div>
+                        )}
+
+                        {!geoEstimate && !geoLoading && !showManualDistance && (
+                          <p className="text-[11px] text-slate-500">
+                            Ketik alamat lengkap (jalan, kecamatan, kota) atau klik <strong>Pakai GPS</strong> untuk menghitung jarak &amp; ongkir otomatis.
+                          </p>
+                        )}
+
+                        {showManualDistance && (
+                          <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-200">
+                            <label htmlFor="checkout-distance-km" className="text-[11px] text-slate-700">
+                              Perkiraan jarak manual ke cabang (km):
+                            </label>
+                            <input
+                              id="checkout-distance-km"
+                              type="number"
+                              step="0.5"
+                              min="0"
+                              max="100"
+                              value={manualDistanceKm}
+                              onChange={(e) => setManualDistanceKm(e.target.value)}
+                              className="w-20 px-2 py-1 text-xs bg-white border border-slate-300 rounded font-mono text-right"
+                            />
+                          </div>
+                        )}
+                      </div>
                     </div>
-                    <div>
-                      <label htmlFor="checkout-wa" className="block text-xs font-medium text-slate-700 mb-1">
-                        Nomor WhatsApp
-                      </label>
-                      <input
-                        id="checkout-wa"
-                        type="text"
-                        required
-                        value={customerWhatsapp}
-                        onChange={(e) => setCustomerWhatsapp(e.target.value)}
-                        placeholder="081234567890"
-                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono"
-                      />
-                    </div>
+
+                    {/* Step 2: Pilih Metode Pengiriman (otomatis pakai jarak riil di atas) */}
                     <div>
                       <div className="block text-xs font-semibold text-slate-700 mb-1.5">
-                        Pilih Pengiriman
+                        Pilih Metode Pengiriman
                       </div>
                       <div className="grid grid-cols-1 gap-2">
                         <button
@@ -1698,11 +1952,17 @@ export function StorefrontView({
                           }`}
                         >
                           <span className="text-xs font-semibold">
-                            Antar Kurir Toko ({activeDistanceKm} km)
+                            Antar Kurir Toko ({deliveryMethod === 'PICKUP' ? (geoEstimate?.distanceKm ?? (Number(manualDistanceKm) || 0)) : activeDistanceKm} km)
                           </span>
                           <span className="text-xs font-bold font-mono">
                             {formatIDR(
-                              calculateUmkmShippingFee('STORE_COURIER', activeDistanceKm, storeSettings).cost
+                              calculateUmkmShippingFee(
+                                'STORE_COURIER',
+                                deliveryMethod === 'PICKUP'
+                                  ? (geoEstimate?.distanceKm ?? (Number(manualDistanceKm) || 0))
+                                  : activeDistanceKm,
+                                storeSettings
+                              ).cost
                             )}
                           </span>
                         </button>
@@ -1717,11 +1977,17 @@ export function StorefrontView({
                             }`}
                           >
                             <span className="text-xs font-semibold">
-                              COD / Bayar di Tempat ({activeDistanceKm} km)
+                              COD / Bayar di Tempat ({deliveryMethod === 'PICKUP' ? (geoEstimate?.distanceKm ?? (Number(manualDistanceKm) || 0)) : activeDistanceKm} km)
                             </span>
                             <span className="text-xs font-bold font-mono">
                               {formatIDR(
-                                calculateUmkmShippingFee('COD', activeDistanceKm, storeSettings).cost
+                                calculateUmkmShippingFee(
+                                  'COD',
+                                  deliveryMethod === 'PICKUP'
+                                    ? (geoEstimate?.distanceKm ?? (Number(manualDistanceKm) || 0))
+                                    : activeDistanceKm,
+                                  storeSettings
+                                ).cost
                               )}
                             </span>
                           </button>
@@ -1729,23 +1995,6 @@ export function StorefrontView({
                       </div>
                       <p className="text-[11px] text-slate-500 mt-1.5">{umkmShipping.shippingNote}</p>
                     </div>
-
-                    {deliveryMethod !== 'PICKUP' && (
-                      <div>
-                        <label htmlFor="checkout-address" className="block text-xs font-medium text-slate-700 mb-1">
-                          Alamat Pengiriman Lengkap
-                        </label>
-                        <textarea
-                          id="checkout-address"
-                          rows={2}
-                          required
-                          value={shippingAddress}
-                          onChange={(e) => setShippingAddress(e.target.value)}
-                          placeholder="Jalan, nomor rumah, RT/RW, patokan..."
-                          className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
-                        />
-                      </div>
-                    )}
 
                     {isPurePreorderCart && deliveryMethod !== 'COD' && (
                       <div>
