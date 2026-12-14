@@ -35,6 +35,7 @@ import type {
 
 interface IntegrationsSchemaViewProps {
   staffToken: string;
+  storeName?: string;
   accessToken: string | null;
   userEmail: string | null;
   onGoogleSignIn: () => void;
@@ -61,6 +62,7 @@ interface PendingConfirm {
 
 export function IntegrationsSchemaView({
   staffToken,
+  storeName = 'Tokoku UMKM',
   accessToken,
   userEmail,
   onGoogleSignIn,
@@ -193,14 +195,14 @@ export function IntegrationsSchemaView({
       description:
         'Aksi ini akan membuat file Google Sheets baru di akun Google Anda dengan tab stok terpisah untuk setiap cabang aktif.',
       details: [
-        `Nama File: NiagaOmni Master Stok Multi-Cabang`,
+        `Nama File: ${storeName} — Master Stok Multi-Cabang`,
         `Tab dibuat (${tabNames.length}): ${tabNames.join(', ')}`,
       ],
       confirmLabel: 'Buat Google Sheets',
       action: async () => {
         const res = await createOmnichannelMasterSpreadsheet(
           accessToken!,
-          'NiagaOmni Master Stok Multi-Cabang',
+          `${storeName} — Master Stok Multi-Cabang`,
           tabNames
         );
         setSpreadsheetId(res.spreadsheetId);
@@ -405,7 +407,8 @@ export function IntegrationsSchemaView({
 
   const requestUploadDriveBackup = () => {
     if (!requireToken()) return;
-    const fileName = `niagaomni-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    const slug = storeName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'tokoku';
+    const fileName = `${slug}-backup-${new Date().toISOString().slice(0, 10)}.json`;
     const snapshotJson = JSON.stringify(
       {
         exportedAt: new Date().toISOString(),
@@ -437,7 +440,7 @@ export function IntegrationsSchemaView({
 
   const requestCreatePreOrderForm = () => {
     if (!requireToken()) return;
-    const title = `Form Pre-Order & Request Restock — NiagaOmni (${new Date().getFullYear()})`;
+    const title = `Form Pre-Order & Request Restock — ${storeName} (${new Date().getFullYear()})`;
     const activeBranches = branches.filter((b) => b.isActive);
     if (activeBranches.length === 0) {
       setWorkspaceError('Tidak ada cabang aktif untuk dimasukkan ke Form Pre-Order.');

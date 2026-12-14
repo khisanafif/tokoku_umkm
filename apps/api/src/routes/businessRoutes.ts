@@ -1049,5 +1049,30 @@ export function createBusinessRouter(
     }
   );
 
+  router.patch(
+    '/inquiries/:id/status',
+    requireStaff(staffAuth, ['ADMIN', 'KASIR', 'RESTOCKER']),
+    async (req, res) => {
+      const schema = z.object({
+        status: z.enum(['OPEN', 'RESOLVED']),
+      });
+      const parsed = schema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ error: 'Status tiket tidak valid.' });
+      }
+      const session = (req as StaffAuthenticatedRequest).staffSession!;
+      try {
+        const inquiry = await runWrite(() =>
+          service.updateInquiryStatus(String(req.params.id), parsed.data.status, session)
+        );
+        res.json({ inquiry });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Gagal memperbarui status tiket.',
+        });
+      }
+    }
+  );
+
   return router;
 }

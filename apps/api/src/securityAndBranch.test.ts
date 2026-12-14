@@ -630,3 +630,107 @@ test('computeRoadDistanceKm computes realistic road-adjusted km between Jakarta 
   const samePoint = await computeRoadDistanceKm(-6.2, 106.8, -6.2, 106.8);
   assert.equal(samePoint.distanceKm, 0.1);
 });
+
+test('POS shift cash variance posts GL journal, POS refund updates open shift, shipping guard & inquiry resolve work', () => {
+  const filePath = makeTempStorePath('non-gimmick-logic');
+  try {
+    const store = new PersistentStore(filePath);
+    const service = new BusinessService(store);
+    const readyVariant = store.getSnapshot().variants.find((v) => !v.isPreorder)!;
+
+    // 1. Open shift, make a POS cash sale, then refund it -> open shift totals reconcile back to 0!
+    const shift = service.openPosShift(
+      { branchId: 'br-jkt-01', cashierName: 'Kasir A', openingCash: '200000.00' },
+      ADMIN_ALL
+    );
+    const posSale = service.recordPosTransaction(
+      {
+        branchId: 'br-jkt-01',
+        posShiftId: shift.id,
+        items: [{ variantId: readyVariant.id, qty: 1, tierType: PriceTierType.RETAIL }],
+        payments: [{ method: PaymentMethod.CASH, amount: readyVariant.basePrice }],
+      },
+      ADMIN_ALL
+    );
+    const shiftAfterSale = store.getSnapshot().shifts.find((s) => s.id === shift.id)!;
+    assert.equal(shiftAfterSale.transactionCount, 1);
+
+    const refunded = service.cancelOrRefundOrder(
+      posSale.order.id,
+      { reason: 'Batal transaksi salah input' },
+      ADMIN_ALL
+    );
+    assert.equal(refunded.order.remainingBalance, '0.00');
+    const shiftAfterRefund = store.getSnapshot().shifts.find((s) => s.id === shift.id)!;
+    assert.equal(shiftAfterRefund.totalCashSales, '0.00');
+    assert.equal(shiftAfterRefund.expectedCash, '200000.00');
+    assert.equal(shiftAfterRefund.transactionCount, 0);
+
+    // 2. Editing shipping on a CANCELLED/REFUNDED order is blocked
+    assert.throws(
+      () =>
+        service.updateOrderShipping(
+          posSale.order.id,
+          { shippingCost: '15000.00', shippingNote: 'Test' },
+          ADMIN_ALL
+        ),
+      /tidak dapat diubah/i
+    );
+
+    // 3. Closing shift with physical cash shortage posts balanced 6103/1101 GL journal
+    const closed = service.closePosShift(shift.id, '175000.00', ADMIN_ALL);
+    assert.equal(closed.cashVariance, '-25000.00');
+    const varJournal = store
+      .getSnapshot()
+      .journals.find((j) => j.referenceType === 'POS_CASH_VARIANCE' && j.referenceId === shift.shiftCode);
+    assert.ok(varJournal, 'Selisih kas tutup shift harus mencatat jurnal GL');
+    assert.equal(varJournal.totalDebit, '25000.00');
+    assert.equal(varJournal.totalCredit, '25000.00');
+    assert.ok(varJournal.lines.some((l) => l.accountCode === '6103' && l.debit === '25000.00'));
+    assert.ok(varJournal.lines.some((l) => l.accountCode === '1101' && l.credit === '25000.00'));
+
+    // 4. Reducing shipping on an ALREADY PAID order books overpaid remainder to Refund Liability (2104)
+    service.updateStoreSettings({ onlinePaymentVerification: 'AUTO_PAID' }, ADMIN_ALL);
+    const paidOrder = service.checkoutOrder(
+      {
+        branchId: 'br-jkt-01',
+        customerName: 'Pelanggan Lunas',
+        customerWhatsapp: '081233344455',
+        shippingAddress: 'Jl. Gatot Subroto',
+        deliveryMethod: 'STORE_COURIER',
+        manualShippingCost: '20000.00',
+        paymentMethod: PaymentMethod.BANK_TRANSFER,
+        items: [{ variantId: readyVariant.id, qty: 1, tierType: PriceTierType.RETAIL }],
+      },
+      ADMIN_ALL
+    );
+    service.updateOrderShipping(
+      paidOrder.order.id,
+      { shippingCost: '5000.00', shippingNote: 'Diskon ongkir' },
+      ADMIN_ALL
+    );
+    const shipAdj = store
+      .getSnapshot()
+      .journals.find(
+        (j) => j.referenceType === 'SHIPPING_ADJUSTMENT' && j.referenceId === paidOrder.order.orderCode
+      );
+    assert.ok(shipAdj);
+    assert.ok(shipAdj.lines.some((l) => l.accountCode === '2104' && l.credit === '15000.00'));
+
+    // 5. Stock inquiry ticket can be resolved and reopened cleanly
+    const ticket = service.createInquiry({
+      branchId: 'br-jkt-01',
+      sku: readyVariant.sku,
+      productName: readyVariant.productName,
+      buyerName: 'Admin',
+      initialMessage: 'Cek stok fisik rak A1',
+    });
+    assert.equal(ticket.status, 'OPEN');
+    const resolved = service.updateInquiryStatus(ticket.id, 'RESOLVED', ADMIN_ALL);
+    assert.equal(resolved.status, 'RESOLVED');
+    const reopened = service.updateInquiryStatus(ticket.id, 'OPEN', ADMIN_ALL);
+    assert.equal(reopened.status, 'OPEN');
+  } finally {
+    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+  }
+});

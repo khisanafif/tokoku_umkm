@@ -346,11 +346,11 @@ export function StorefrontView({
   const estimateDistanceFromAddress = async (
     rawAddress: string,
     branchIdOverride?: string
-  ) => {
+  ): Promise<number | null> => {
     const clean = rawAddress.trim();
     if (clean.length < 3) {
       setGeoError('Masukkan alamat minimal 3 karakter (mis. nama jalan / kecamatan / kota).');
-      return;
+      return null;
     }
     const targetBranchId = branchIdOverride ?? selectedBranchId;
     const reqKey = `ADDR:${targetBranchId}:${clean.toLowerCase()}`;
@@ -374,7 +374,7 @@ export function StorefrontView({
           data.error ||
             'Alamat belum terdeteksi di peta. Anda tetap bisa mengisi perkiraan jarak manual.'
         );
-        return;
+        return null;
       }
       if (typeof data.latitude === 'number' && typeof data.longitude === 'number') {
         setGpsCoords({
@@ -396,11 +396,13 @@ export function StorefrontView({
       setManualDistanceKm(String(km));
       setShowManualDistance(false);
       setGeoError(null);
+      return km;
     } catch {
       setShowManualDistance(true);
       setGeoError(
         'Gagal menghitung jarak otomatis. Periksa koneksi atau atur perkiraan jarak manual.'
       );
+      return null;
     } finally {
       setGeoLoading(false);
     }
@@ -790,31 +792,54 @@ export function StorefrontView({
       return;
     }
 
-    const payload: StorefrontCheckoutPayload = {
-      idempotencyKey: cartIdempotencyKey,
-      branchId: activeFulfillmentBranch.id,
-      customerName: finalName,
-      customerEmail: customerUser?.email || undefined,
-      customerWhatsapp: customerWhatsapp.trim(),
-      shippingAddress:
-        deliveryMethod === 'PICKUP'
-          ? `Ambil di ${activeFulfillmentBranch.name}`
-          : shippingAddress.trim(),
-      buyerNote: buyerNote.trim() || undefined,
-      deliveryMethod,
-      distanceKm: activeDistanceKm,
-      shippingNote: umkmShipping.shippingNote,
-      paymentMethod: deliveryMethod === 'COD' ? PaymentMethod.COD : paymentMethod,
-      preorderPaymentOption: isPurePreorderCart ? effectivePoOption : undefined,
-      items: cartDetails.map((c) => ({
-        variantId: c.variantId,
-        qty: c.qty,
-        tierType: priceTier,
-      })),
-    };
-
     setSubmittingCheckout(true);
     try {
+      // Ensure real road distance is resolved if buyer clicked submit right after typing address
+      let resolvedDistanceKm = activeDistanceKm;
+      let resolvedShippingNote = umkmShipping.shippingNote;
+      const addrKey = `ADDR:${activeFulfillmentBranch.id}:${shippingAddress.trim().toLowerCase()}`;
+      if (
+        deliveryMethod !== 'PICKUP' &&
+        !showManualDistance &&
+        shippingAddress.trim().length >= 3 &&
+        (!geoEstimate || (geoEstimate.via === 'ADDRESS' && lastEstimatedKeyRef.current !== addrKey))
+      ) {
+        const freshKm = await estimateDistanceFromAddress(
+          shippingAddress,
+          activeFulfillmentBranch.id
+        );
+        if (freshKm !== null) {
+          resolvedDistanceKm = freshKm;
+          resolvedShippingNote = calculateUmkmShippingFee(
+            deliveryMethod,
+            freshKm,
+            storeSettings
+          ).shippingNote;
+        }
+      }
+
+      const payload: StorefrontCheckoutPayload = {
+        idempotencyKey: cartIdempotencyKey,
+        branchId: activeFulfillmentBranch.id,
+        customerName: finalName,
+        customerEmail: customerUser?.email || undefined,
+        customerWhatsapp: customerWhatsapp.trim(),
+        shippingAddress:
+          deliveryMethod === 'PICKUP'
+            ? `Ambil di ${activeFulfillmentBranch.name}`
+            : shippingAddress.trim(),
+        buyerNote: buyerNote.trim() || undefined,
+        deliveryMethod,
+        distanceKm: resolvedDistanceKm,
+        shippingNote: resolvedShippingNote,
+        paymentMethod: deliveryMethod === 'COD' ? PaymentMethod.COD : paymentMethod,
+        preorderPaymentOption: isPurePreorderCart ? effectivePoOption : undefined,
+        items: cartDetails.map((c) => ({
+          variantId: c.variantId,
+          qty: c.qty,
+          tierType: priceTier,
+        })),
+      };
       let createdOrder: OrderItemRecord;
       if (onSubmitCheckout) {
         createdOrder = await onSubmitCheckout(payload);

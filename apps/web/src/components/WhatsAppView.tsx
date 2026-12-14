@@ -99,6 +99,10 @@ interface WhatsAppViewProps {
     senderType: 'ADMIN_KASIR' | 'RESTOCKER',
     body: string
   ) => Promise<void> | void;
+  onUpdateInquiryStatus?: (
+    inquiryId: string,
+    status: 'OPEN' | 'RESOLVED'
+  ) => Promise<void> | void;
 }
 
 type OrderFilterStatus =
@@ -158,6 +162,7 @@ export function WhatsAppView({
   onUpdateTemplate,
   onCreateInquiry,
   onSendInquiryMessage,
+  onUpdateInquiryStatus,
 }: WhatsAppViewProps) {
   const [orderSearch, setOrderSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<OrderFilterStatus>('ALL');
@@ -173,9 +178,6 @@ export function WhatsAppView({
   const [draftError, setDraftError] = useState<string | null>(null);
 
   const [activeInquiryId, setActiveInquiryId] = useState(inquiries[0]?.id ?? '');
-  const [chatSender, setChatSender] = useState<'ADMIN_KASIR' | 'RESTOCKER'>(
-    canManagePaymentsAndCancel ? 'ADMIN_KASIR' : 'RESTOCKER'
-  );
   const [chatMessage, setChatMessage] = useState('');
 
   // Internal warehouse ticket creation form
@@ -670,7 +672,7 @@ export function WhatsAppView({
     if (!activeInquiry || !chatMessage.trim()) return;
     setActionFeedback(null);
     const effectiveSender: 'ADMIN_KASIR' | 'RESTOCKER' = canManagePaymentsAndCancel
-      ? chatSender
+      ? 'ADMIN_KASIR'
       : 'RESTOCKER';
     try {
       await onSendInquiryMessage(activeInquiry.id, effectiveSender, chatMessage.trim());
@@ -1378,6 +1380,40 @@ export function WhatsAppView({
 
         {activeInquiry ? (
           <>
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-slate-50 border border-slate-200 rounded-md text-xs">
+              <div className="flex items-center gap-2">
+                <span className="font-mono font-semibold text-slate-800">
+                  {activeInquiry.ticketCode}
+                </span>
+                <span className="text-slate-600">
+                  {activeInquiry.productName} ({activeInquiry.sku}) · {activeInquiry.branchName}
+                </span>
+                <span
+                  className={`px-1.5 py-0.5 text-[10px] font-semibold rounded ${
+                    activeInquiry.status === 'RESOLVED'
+                      ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                      : 'bg-amber-50 text-amber-800 border border-amber-200'
+                  }`}
+                >
+                  {activeInquiry.status === 'RESOLVED' ? 'Selesai' : 'Aktif'}
+                </span>
+              </div>
+              {onUpdateInquiryStatus && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    void onUpdateInquiryStatus(
+                      activeInquiry.id,
+                      activeInquiry.status === 'RESOLVED' ? 'OPEN' : 'RESOLVED'
+                    )
+                  }
+                  className="px-2.5 py-1 text-[11px] font-medium bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 rounded whitespace-nowrap"
+                >
+                  {activeInquiry.status === 'RESOLVED' ? 'Buka Lagi' : 'Tandai Selesai'}
+                </button>
+              )}
+            </div>
+
             <div className="space-y-3 max-h-64 overflow-y-auto pr-1">
               {activeInquiry.messages.map((msg) => (
                 <div
@@ -1403,21 +1439,9 @@ export function WhatsAppView({
               onSubmit={handleChatSubmit}
               className="flex flex-wrap gap-2 pt-2 border-t border-slate-100"
             >
-              {canManagePaymentsAndCancel ? (
-                <select
-                  aria-label="Kirim pesan internal sebagai"
-                  value={chatSender}
-                  onChange={(e) => setChatSender(e.target.value as 'ADMIN_KASIR' | 'RESTOCKER')}
-                  className="min-h-[40px] px-2.5 py-2 text-xs border border-slate-300 rounded-md bg-white"
-                >
-                  <option value="ADMIN_KASIR">Kirim sbg Admin / Kasir</option>
-                  <option value="RESTOCKER">Simulasi Balasan Restocker</option>
-                </select>
-              ) : (
-                <span className="inline-flex items-center min-h-[40px] px-3 py-2 text-xs font-medium text-teal-900 bg-teal-50 border border-teal-200 rounded-md whitespace-nowrap">
-                  Pengirim: Restocker
-                </span>
-              )}
+              <span className="inline-flex items-center min-h-[40px] px-3 py-2 text-xs font-medium text-teal-900 bg-teal-50 border border-teal-200 rounded-md whitespace-nowrap">
+                Pengirim: {canManagePaymentsAndCancel ? 'Admin / Kasir' : 'Restocker'}
+              </span>
               <label htmlFor="wa-chat-input" className="sr-only">
                 Pesan chat internal
               </label>

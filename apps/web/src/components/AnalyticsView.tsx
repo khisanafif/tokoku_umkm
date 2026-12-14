@@ -741,7 +741,7 @@ export function AnalyticsView({
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Contoh: Harga pasar espresso grinder 64mm di Indonesia"
+                placeholder="Contoh: Harga pasar snack kemasan 250g atau tarif kurir lokal"
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
               />
               <button

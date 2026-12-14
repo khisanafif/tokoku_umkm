@@ -1306,6 +1306,24 @@ export default function App() {
     await refreshBootstrap();
   };
 
+  const handleUpdateInquiryStatus = async (
+    inquiryId: string,
+    status: 'OPEN' | 'RESOLVED'
+  ): Promise<void> => {
+    const res = await fetch(apiUrl(`/api/inquiries/${encodeURIComponent(inquiryId)}/status`), {
+      method: 'PATCH',
+      headers: staffHeaders(),
+      body: JSON.stringify({ status }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const message = data.error || 'Gagal memperbarui status tiket koordinasi.';
+      setAuthError(message);
+      throw new Error(message);
+    }
+    await refreshBootstrap();
+  };
+
   const handleReverseJournal = async (journalId: string): Promise<void> => {
     if (staffSession?.token) {
       const res = await fetch(apiUrl(`/api/accounting/journals/${encodeURIComponent(journalId)}/reverse`), {
@@ -1776,6 +1794,7 @@ export default function App() {
                 onUpdateTemplate={handleUpdateTemplate}
                 onCreateInquiry={handleCreateInquiry}
                 onSendInquiryMessage={handleSendInquiryMessage}
+                onUpdateInquiryStatus={handleUpdateInquiryStatus}
               />
             ) : (
               <InventoryView
@@ -2110,6 +2129,7 @@ export default function App() {
                   onUpdateTemplate={handleUpdateTemplate}
                   onCreateInquiry={handleCreateInquiry}
                   onSendInquiryMessage={handleSendInquiryMessage}
+                  onUpdateInquiryStatus={handleUpdateInquiryStatus}
                 />
               )}
               {adminNav === 'accounting' && (
@@ -2137,6 +2157,7 @@ export default function App() {
               {adminNav === 'integrations' && (
                 <IntegrationsSchemaView
                   staffToken={staffSession.token}
+                  storeName={storeSettings.storeName}
                   accessToken={accessToken}
                   userEmail={user?.email ?? null}
                   onGoogleSignIn={handleAdminWorkspaceSignIn}

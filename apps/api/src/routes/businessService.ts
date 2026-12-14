@@ -1481,6 +1481,64 @@ export class BusinessService {
       shift.cashVariance = variance;
       shift.closedAt = new Date().toISOString();
 
+      // Post balanced Cash Variance GL entry when physical drawer differs from system cash
+      if (decCompare(variance, '0.00') !== 0) {
+        const branch = draft.branches.find((b) => b.id === shift.branchId);
+        const isOverage = decCompare(variance, '0.00') > 0;
+        const absVar = isOverage ? variance : decSub('0.00', variance);
+        const seq = draft.journals.length + 1;
+        draft.journals.unshift({
+          id: `jrn-shf-${Date.now()}-${seq}`,
+          journalNumber: `JV-${new Date().getFullYear()}-${String(seq).padStart(4, '0')}`,
+          branchId: shift.branchId,
+          branchName: branch?.name ?? shift.branchId,
+          entryDate: shift.closedAt,
+          description: `Selisih Kas Tutup Shift ${shift.shiftCode} (${isOverage ? '+' : '-'}Rp ${absVar})`,
+          referenceType: 'POS_CASH_VARIANCE',
+          referenceId: shift.shiftCode,
+          status: JournalStatus.POSTED,
+          totalDebit: absVar,
+          totalCredit: absVar,
+          lines: isOverage
+            ? [
+                {
+                  accountCode: '1101',
+                  accountName: 'Kas Laci Cabang (POS)',
+                  accountType: AccountType.ASSET,
+                  debit: absVar,
+                  credit: '0.00',
+                  memo: `Kelebihan kas fisik shift ${shift.shiftCode}`,
+                },
+                {
+                  accountCode: '4103',
+                  accountName: 'Pendapatan Selisih Kas (POS)',
+                  accountType: AccountType.REVENUE,
+                  debit: '0.00',
+                  credit: absVar,
+                  memo: `Selisih lebih kas laci ${shift.cashierName}`,
+                },
+              ]
+            : [
+                {
+                  accountCode: '6103',
+                  accountName: 'Beban Selisih Kas (POS)',
+                  accountType: AccountType.EXPENSE,
+                  debit: absVar,
+                  credit: '0.00',
+                  memo: `Kekurangan kas fisik shift ${shift.shiftCode}`,
+                },
+                {
+                  accountCode: '1101',
+                  accountName: 'Kas Laci Cabang (POS)',
+                  accountType: AccountType.ASSET,
+                  debit: '0.00',
+                  credit: absVar,
+                  memo: `Penyesuaian kas laci ${shift.cashierName}`,
+                },
+              ],
+        });
+      }
+
       appendAuditDraft(
         draft,
         actorFromSession(session),
@@ -2426,7 +2484,34 @@ export class BusinessService {
       const nextStatus =
         order.status === OrderStatus.PENDING ? OrderStatus.CANCELLED : OrderStatus.REFUNDED;
       order.status = nextStatus;
+      order.remainingBalance = '0.00';
       order.cancelReason = input.reason?.trim() || 'Dibatalkan oleh Admin';
+
+      // If refunding a POS transaction from an OPEN shift on the same branch, reconcile shift drawer totals
+      if (order.channel === SalesChannel.POS && decCompare(order.paidAmount, '0.00') > 0) {
+        const openShift = draft.shifts.find(
+          (s) =>
+            s.branchId === order.branchId &&
+            s.status === 'OPEN' &&
+            Date.parse(order.createdAt) >= Date.parse(s.openedAt)
+        );
+        if (openShift) {
+          const nonCashPaid = decSum(
+            order.payments.filter((p) => p.method !== PaymentMethod.CASH).map((p) => p.amount)
+          );
+          const effectiveNonCash =
+            decCompare(nonCashPaid, order.paidAmount) > 0 ? order.paidAmount : nonCashPaid;
+          const effectiveCash = decSub(order.paidAmount, effectiveNonCash);
+          const nextCashSales = decSub(openShift.totalCashSales, effectiveCash);
+          const nextNonCashSales = decSub(openShift.totalNonCashSales, effectiveNonCash);
+          openShift.totalCashSales =
+            decCompare(nextCashSales, '0.00') > 0 ? nextCashSales : '0.00';
+          openShift.totalNonCashSales =
+            decCompare(nextNonCashSales, '0.00') > 0 ? nextNonCashSales : '0.00';
+          openShift.expectedCash = decAdd(openShift.openingCash, openShift.totalCashSales);
+          openShift.transactionCount = Math.max(0, openShift.transactionCount - 1);
+        }
+      }
 
       const shouldRestock = input.restockItems !== false;
       const nowIso = new Date().toISOString();
@@ -2520,11 +2605,15 @@ export class BusinessService {
       const order = draft.orders.find((o) => o.id === orderId);
       if (!order) throw new Error('Pesanan tidak ditemukan.');
       assertBranchAccess(session, order.branchId);
+      if (order.status === OrderStatus.CANCELLED || order.status === OrderStatus.REFUNDED) {
+        throw new Error('Ongkos kirim pesanan yang dibatalkan/diretur tidak dapat diubah.');
+      }
       const nextCost = decAdd(input.shippingCost, '0.00');
       if (decCompare(nextCost, '0.00') < 0) {
         throw new Error('Nominal ongkos kirim tidak boleh negatif.');
       }
       const oldShippingCost = order.shippingCost;
+      const oldRemaining = order.remainingBalance;
       const delta = decSub(nextCost, oldShippingCost);
       const nextDelivery = input.deliveryMethod ?? order.deliveryMethod ?? 'STORE_COURIER';
       order.deliveryMethod = nextDelivery;
@@ -2547,6 +2636,45 @@ export class BusinessService {
         const absDelta = isIncrease ? delta : decSub('0.00', delta);
         const seq = draft.journals.length + 1;
         const journalNumber = `JV-${new Date().getFullYear()}-${String(seq).padStart(4, '0')}`;
+
+        // On shipping decrease, clear open receivable (1103) first; book any overpaid remainder to Refund Liability (2104)
+        const decreaseLines = (() => {
+          const arReduction =
+            decCompare(oldRemaining, absDelta) >= 0 ? absDelta : oldRemaining;
+          const refundLiability = decSub(absDelta, arReduction);
+          const arr: JournalEntryItem['lines'] = [
+            {
+              accountCode: '4102',
+              accountName: 'Pendapatan Jasa Kirim',
+              accountType: AccountType.REVENUE,
+              debit: absDelta,
+              credit: '0.00',
+              memo: `Pengurangan ongkir ${order.orderCode} (${order.shippingNote})`,
+            },
+          ];
+          if (decCompare(arReduction, '0.00') > 0) {
+            arr.push({
+              accountCode: '1103',
+              accountName: 'Piutang Pelanggan / COD',
+              accountType: AccountType.ASSET,
+              debit: '0.00',
+              credit: arReduction,
+              memo: `Koreksi piutang ongkir ${order.orderCode}`,
+            });
+          }
+          if (decCompare(refundLiability, '0.00') > 0) {
+            arr.push({
+              accountCode: '2104',
+              accountName: 'Utang Kelebihan Bayar / Refund Pelanggan',
+              accountType: AccountType.LIABILITY,
+              debit: '0.00',
+              credit: refundLiability,
+              memo: `Kelebihan bayar ongkir ${order.orderCode} (perlu refund/potongan)`,
+            });
+          }
+          return arr;
+        })();
+
         const shippingJournal: JournalEntryItem = {
           id: `jrn-ship-${Date.now()}-${seq}`,
           journalNumber,
@@ -2578,24 +2706,7 @@ export class BusinessService {
                   memo: `Penyesuaian pendapatan jasa kirim ${order.orderCode}`,
                 },
               ]
-            : [
-                {
-                  accountCode: '4102',
-                  accountName: 'Pendapatan Jasa Kirim',
-                  accountType: AccountType.REVENUE,
-                  debit: absDelta,
-                  credit: '0.00',
-                  memo: `Pengurangan ongkir ${order.orderCode} (${order.shippingNote})`,
-                },
-                {
-                  accountCode: '1103',
-                  accountName: 'Piutang Pelanggan / COD',
-                  accountType: AccountType.ASSET,
-                  debit: '0.00',
-                  credit: absDelta,
-                  memo: `Koreksi piutang ongkir ${order.orderCode}`,
-                },
-              ],
+            : decreaseLines,
         };
         draft.journals.unshift(shippingJournal);
       }
@@ -2702,6 +2813,43 @@ export class BusinessService {
             minute: '2-digit',
           }) + ' WIB',
       });
+      return inq;
+    });
+  }
+
+  updateInquiryStatus(
+    inquiryId: string,
+    status: 'OPEN' | 'RESOLVED',
+    session: StaffSessionInfo
+  ): StockInquiryItem {
+    return this.store.transaction((draft) => {
+      const inq = draft.inquiries.find((i) => i.id === inquiryId);
+      if (!inq) throw new Error('Tiket koordinasi stok tidak ditemukan.');
+      assertBranchAccess(session, inq.branchId);
+      inq.status = status;
+      inq.messages.push({
+        id: `msg-sys-${Date.now()}`,
+        senderType: 'SYSTEM',
+        senderLabel: 'Sistem',
+        body:
+          status === 'RESOLVED'
+            ? `Tiket ditandai selesai oleh ${session.fullName}.`
+            : `Tiket dibuka kembali oleh ${session.fullName}.`,
+        timestamp:
+          new Date().toLocaleTimeString('id-ID', {
+            hour: '2-digit',
+            minute: '2-digit',
+          }) + ' WIB',
+      });
+      appendAuditDraft(
+        draft,
+        actorFromSession(session),
+        inq.branchId,
+        'INQUIRY_STATUS_UPDATED',
+        'StockInquiry',
+        inq.ticketCode,
+        `Status tiket ${inq.ticketCode} diubah menjadi ${status}.`
+      );
       return inq;
     });
   }

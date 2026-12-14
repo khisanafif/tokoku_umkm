@@ -809,6 +809,7 @@ export function PosView({
 
           <button
             type="button"
+            title="Aktifkan mode antrean lokal jika Wi-Fi kasir sedang tidak stabil agar transaksi tetap tercatat di IndexedDB."
             onClick={() => {
               setIsOfflineMode((prev) => !prev);
               setPosError(null);
@@ -819,8 +820,8 @@ export function PosView({
                 : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
             }`}
           >
-            {isOfflineMode ? <CloudOff className="w-4 h-4" /> : <Wifi className="w-4 h-4" />}
-            {isOfflineMode ? 'Mode Offline Aktif (IndexedDB)' : 'Simulasi Putus Internet (Offline)'}
+            {isOfflineMode ? <CloudOff className="w-4 h-4" /> : <Wifi className="w-4 h-4 text-emerald-600" />}
+            {isOfflineMode ? 'Antrean Offline Aktif (Lokal)' : 'Online · Sinkron Otomatis'}
           </button>
 
           {offlineQueue.length > 0 && (
