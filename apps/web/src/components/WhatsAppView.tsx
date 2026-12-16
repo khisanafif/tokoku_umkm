@@ -799,13 +799,13 @@ export function WhatsAppView({
   };
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-4">
+    <div className="space-y-5 sm:space-y-6">
+      <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900">
             Pesanan, Pelunasan &amp; WhatsApp Operasional
           </h1>
-          <p className="text-sm text-slate-500 mt-1">
+          <p className="text-xs sm:text-sm text-slate-500 mt-1">
             Kelola antrean pesanan, input order WA/IG manual, konfirmasi pelunasan COD/PO, ubah ongkir &amp; resi, serta kirim pesan WhatsApp langsung.
           </p>
         </div>
@@ -813,7 +813,7 @@ export function WhatsAppView({
           <button
             type="button"
             onClick={openManualOrderModal}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md whitespace-nowrap shadow-xs"
+            className="inline-flex items-center gap-1.5 min-h-[40px] px-4 py-2 text-xs font-bold text-white bg-gradient-to-r from-teal-700 to-emerald-700 hover:from-teal-800 hover:to-emerald-800 rounded-xl whitespace-nowrap shadow-xs"
           >
             <Plus className="w-4 h-4" />
             Catat Pesanan WA / Manual
@@ -843,73 +843,73 @@ export function WhatsAppView({
       )}
 
       {/* Clickable Order Action Summary Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 sm:gap-3">
         <button
           type="button"
           onClick={() => setStatusFilter((prev) => (prev === OrderStatus.PENDING ? 'ALL' : OrderStatus.PENDING))}
-          className={`text-left border rounded-lg p-3.5 transition-colors ${
+          className={`text-left border rounded-2xl p-3.5 sm:p-4 shadow-2xs transition-all ${
             statusFilter === OrderStatus.PENDING
-              ? 'bg-amber-50 border-amber-300'
-              : 'bg-white border-slate-200 hover:bg-amber-50/40'
+              ? 'bg-amber-50 border-amber-300 ring-1 ring-amber-300'
+              : 'bg-white border-slate-200/85 hover:bg-amber-50/40'
           }`}
         >
-          <div className="text-[11px] font-medium text-amber-800">Menunggu Bayar / Konfirmasi</div>
-          <div className="text-lg font-bold font-mono text-amber-900 mt-0.5 tabular-nums">
+          <div className="text-[11px] font-semibold text-amber-800 truncate">Menunggu Bayar / COD</div>
+          <div className="text-base sm:text-lg font-bold font-mono text-amber-900 mt-0.5 tabular-nums">
             {orderQueueStats.pendingCount} pesanan
           </div>
         </button>
         <button
           type="button"
           onClick={() => setStatusFilter((prev) => (prev === OrderStatus.PAID ? 'ALL' : OrderStatus.PAID))}
-          className={`text-left border rounded-lg p-3.5 transition-colors ${
+          className={`text-left border rounded-2xl p-3.5 sm:p-4 shadow-2xs transition-all ${
             statusFilter === OrderStatus.PAID
-              ? 'bg-teal-50 border-teal-300'
-              : 'bg-white border-slate-200 hover:bg-teal-50/40'
+              ? 'bg-teal-50 border-teal-300 ring-1 ring-teal-300'
+              : 'bg-white border-slate-200/85 hover:bg-teal-50/40'
           }`}
         >
-          <div className="text-[11px] font-medium text-teal-800">Sudah Dibayar (Siap Kemas)</div>
-          <div className="text-lg font-bold font-mono text-teal-900 mt-0.5 tabular-nums">
+          <div className="text-[11px] font-semibold text-teal-800 truncate">Sudah Dibayar (Siap Kemas)</div>
+          <div className="text-base sm:text-lg font-bold font-mono text-teal-900 mt-0.5 tabular-nums">
             {orderQueueStats.paidCount} pesanan
           </div>
         </button>
         <button
           type="button"
           onClick={() => setStatusFilter((prev) => (prev === OrderStatus.SHIPPED ? 'ALL' : OrderStatus.SHIPPED))}
-          className={`text-left border rounded-lg p-3.5 transition-colors ${
+          className={`text-left border rounded-2xl p-3.5 sm:p-4 shadow-2xs transition-all ${
             statusFilter === OrderStatus.SHIPPED
-              ? 'bg-sky-50 border-sky-300'
-              : 'bg-white border-slate-200 hover:bg-sky-50/40'
+              ? 'bg-sky-50 border-sky-300 ring-1 ring-sky-300'
+              : 'bg-white border-slate-200/85 hover:bg-sky-50/40'
           }`}
         >
-          <div className="text-[11px] font-medium text-sky-800">Sedang Dikirim</div>
-          <div className="text-lg font-bold font-mono text-sky-900 mt-0.5 tabular-nums">
+          <div className="text-[11px] font-semibold text-sky-800 truncate">Sedang Dikirim</div>
+          <div className="text-base sm:text-lg font-bold font-mono text-sky-900 mt-0.5 tabular-nums">
             {orderQueueStats.shippedCount} pesanan
           </div>
         </button>
         <button
           type="button"
           onClick={() => setStatusFilter((prev) => (prev === 'UNPAID' ? 'ALL' : 'UNPAID'))}
-          className={`text-left border rounded-lg p-3.5 transition-colors ${
+          className={`text-left border rounded-2xl p-3.5 sm:p-4 shadow-2xs transition-all ${
             statusFilter === 'UNPAID'
-              ? 'bg-rose-50 border-rose-300'
-              : 'bg-white border-slate-200 hover:bg-rose-50/40'
+              ? 'bg-rose-50 border-rose-300 ring-1 ring-rose-300'
+              : 'bg-white border-slate-200/85 hover:bg-rose-50/40'
           }`}
         >
-          <div className="text-[11px] font-medium text-rose-800">
+          <div className="text-[11px] font-semibold text-rose-800 truncate">
             Tagihan Belum Lunas ({orderQueueStats.unpaidCount})
           </div>
-          <div className="text-lg font-bold font-mono text-rose-900 mt-0.5 tabular-nums">
+          <div className="text-base sm:text-lg font-bold font-mono text-rose-900 mt-0.5 tabular-nums truncate">
             {formatIDR(orderQueueStats.unpaidTotal)}
           </div>
         </button>
       </div>
 
       {/* Picking List & Order Lifecycle Queue */}
-      <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-        <div className="px-5 py-4 border-b border-slate-200 space-y-3">
+      <div className="bg-white border border-slate-200/85 rounded-2xl overflow-hidden shadow-2xs">
+        <div className="px-4 sm:px-5 py-4 border-b border-slate-200/80 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="text-base font-semibold text-slate-900">
+              <h2 className="text-base font-bold text-slate-900">
                 Antrean Pesanan, Pelunasan &amp; Pengiriman
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
@@ -917,7 +917,7 @@ export function WhatsAppView({
               </p>
             </div>
             <div className="relative w-full sm:w-72">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
               <label htmlFor="wa-order-search" className="sr-only">
                 Cari kode pesanan, pelanggan, WA, atau SKU
               </label>
@@ -927,7 +927,7 @@ export function WhatsAppView({
                 value={orderSearch}
                 onChange={(e) => setOrderSearch(e.target.value)}
                 placeholder="Cari kode pesanan, pelanggan, WA..."
-                className="w-full pl-9 pr-3 py-1.5 text-xs border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
+                className="w-full pl-9 pr-3 py-2.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-600"
               />
             </div>
           </div>
@@ -938,9 +938,9 @@ export function WhatsAppView({
                 key={tab.id}
                 type="button"
                 onClick={() => setStatusFilter(tab.id)}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                className={`px-3.5 py-2 text-xs font-semibold rounded-xl transition-colors whitespace-nowrap shrink-0 ${
                   statusFilter === tab.id
-                    ? 'bg-slate-900 text-white'
+                    ? 'bg-slate-900 text-white shadow-2xs'
                     : 'bg-slate-100 text-slate-600 hover:text-slate-900'
                 }`}
               >

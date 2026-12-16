@@ -168,7 +168,7 @@ function ProductIllustration({ variant }: { variant: ProductVariantItem }) {
   const hasValidImage = Boolean(variant.imageUrl && variant.imageUrl.trim() && !imgFailed);
 
   return (
-    <div className="relative h-48 w-full rounded-xl bg-gradient-to-br from-slate-100 via-slate-50 to-teal-50/40 border border-slate-100 flex items-center justify-center overflow-hidden">
+    <div className="relative h-32 sm:h-44 w-full rounded-xl bg-gradient-to-br from-slate-100 via-slate-50 to-teal-50/40 border border-slate-100 flex items-center justify-center overflow-hidden">
       {hasValidImage ? (
         <img
           src={variant.imageUrl}
@@ -179,28 +179,28 @@ function ProductIllustration({ variant }: { variant: ProductVariantItem }) {
         />
       ) : (
         <div
-          className="w-20 h-20 rounded-2xl flex items-center justify-center shadow-md ring-4 ring-white/90 transition-transform duration-300 group-hover:scale-105"
+          className="w-14 h-14 sm:w-20 sm:h-20 rounded-2xl flex items-center justify-center shadow-md ring-4 ring-white/90 transition-transform duration-300 group-hover:scale-105"
           style={{ backgroundColor: variant.accentHex }}
         >
           {cat.includes('biji') || cat.includes('kopi') ? (
-            <Coffee className="w-9 h-9 text-white" />
+            <Coffee className="w-7 h-7 sm:w-9 sm:h-9 text-white" />
           ) : cat.includes('aksesoris') ? (
-            <Scale className="w-9 h-9 text-white" />
+            <Scale className="w-7 h-7 sm:w-9 sm:h-9 text-white" />
           ) : cat.includes('mesin') || cat.includes('pre-order') ? (
-            <Gauge className="w-9 h-9 text-white" />
+            <Gauge className="w-7 h-7 sm:w-9 sm:h-9 text-white" />
           ) : cat.includes('seduh') ? (
-            <Sparkles className="w-9 h-9 text-white" />
+            <Sparkles className="w-7 h-7 sm:w-9 sm:h-9 text-white" />
           ) : (
-            <Package className="w-9 h-9 text-white" />
+            <Package className="w-7 h-7 sm:w-9 sm:h-9 text-white" />
           )}
         </div>
       )}
-      <div className="absolute top-2.5 left-2.5 px-2.5 py-1 rounded-full bg-white/92 backdrop-blur-sm shadow-xs text-[11px] font-semibold text-slate-700">
+      <div className="absolute top-2 left-2 px-2 py-0.5 rounded-full bg-white/92 backdrop-blur-sm shadow-xs text-[10px] sm:text-[11px] font-semibold text-slate-700 max-w-[75%] truncate">
         {variant.category}
       </div>
       {variant.isPreorder && (
-        <div className="absolute top-2.5 right-2.5 px-2.5 py-1 rounded-full bg-indigo-600/90 backdrop-blur-sm text-[11px] font-semibold text-white shadow-xs">
-          Pre-Order
+        <div className="absolute top-2 right-2 px-2 py-0.5 rounded-full bg-indigo-600/90 backdrop-blur-sm text-[10px] sm:text-[11px] font-semibold text-white shadow-xs">
+          PO
         </div>
       )}
     </div>
@@ -1417,26 +1417,26 @@ export function StorefrontView({
         </section>
       ) : (
         <>
-          {/* Modern Storefront Hero */}
-          <section className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-slate-900 via-teal-950 to-slate-900 text-white p-6 sm:p-10 shadow-xl shadow-slate-900/10">
+          {/* Modern Storefront Hero (Compact on Android Phone so products appear fast above the fold) */}
+          <section className="relative overflow-hidden rounded-2xl sm:rounded-3xl bg-gradient-to-br from-slate-900 via-teal-950 to-slate-900 text-white p-4 sm:p-8 lg:p-10 shadow-xl shadow-slate-900/10">
             {/* Subtle ambient glow */}
             <div className="pointer-events-none absolute -top-24 -right-24 w-72 h-72 rounded-full bg-teal-500/20 blur-3xl" />
             <div className="pointer-events-none absolute -bottom-24 -left-16 w-64 h-64 rounded-full bg-emerald-500/15 blur-3xl" />
 
-            <div className="relative grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
-              <div className="lg:col-span-7 space-y-5">
-                <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/10 border border-white/15 text-xs font-medium text-teal-200 backdrop-blur-sm">
+            <div className="relative grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6 lg:gap-8 items-center">
+              <div className="lg:col-span-7 space-y-3 sm:space-y-4">
+                <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/10 border border-white/15 text-[11px] sm:text-xs font-medium text-teal-200 backdrop-blur-sm">
                   <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
                   {activeTab === 'PREORDER'
                     ? 'Program Pre-Order Batch Terbatas'
                     : `Stok Real-Time · ${activeBranchesSummary}`}
                 </div>
-                <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight leading-[1.15] max-w-xl">
+                <h1 className="text-xl sm:text-3xl lg:text-4xl font-extrabold tracking-tight leading-[1.18] max-w-xl">
                   {activeTab === 'PREORDER'
                     ? `Pre-Order Eksklusif — ${storeSettings.storeName}`
                     : `Belanja Lebih Cepat di ${storeSettings.storeName}`}
                 </h1>
-                <p className="text-sm sm:text-base text-slate-300 max-w-lg leading-relaxed">
+                <p className="hidden sm:block text-sm sm:text-base text-slate-300 max-w-lg leading-relaxed">
                   Pilih produk favoritmu, ambil langsung di cabang terdekat atau antar pakai kurir toko. Mudah, transparan, dan bisa konfirmasi langsung lewat WhatsApp.
                 </p>
 
@@ -1453,12 +1453,12 @@ export function StorefrontView({
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
                       placeholder="Cari produk apa hari ini?"
-                      className="w-full pl-10 pr-4 py-2.5 text-sm bg-white text-slate-900 placeholder:text-slate-400 rounded-xl shadow-xs focus:outline-none focus:ring-2 focus:ring-teal-400"
+                      className="w-full min-h-[44px] pl-10 pr-4 py-2.5 text-sm bg-white text-slate-900 placeholder:text-slate-400 rounded-xl shadow-xs focus:outline-none focus:ring-2 focus:ring-teal-400"
                     />
                   </div>
                   <div className="flex gap-1.5 sm:w-64">
                     <div className="relative flex-1">
-                      <MapPin className="w-4 h-4 text-teal-300 absolute left-3 top-3 pointer-events-none" />
+                      <MapPin className="w-4 h-4 text-teal-300 absolute left-3 top-3.5 pointer-events-none" />
                       <label htmlFor="buyer-branch-select" className="sr-only">
                         Pilih cabang toko
                       </label>
@@ -1471,7 +1471,7 @@ export function StorefrontView({
                           setGeoEstimate(null);
                           lastEstimatedKeyRef.current = '';
                         }}
-                        className="w-full pl-9 pr-3 py-2.5 text-sm bg-slate-900/75 text-white border border-white/15 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400"
+                        className="w-full min-h-[44px] pl-9 pr-3 py-2.5 text-sm bg-slate-900/75 text-white border border-white/15 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400"
                       >
                         {(activeBranches.length > 0 ? activeBranches : branches).map((b) => (
                           <option key={b.id} value={b.id} className="bg-slate-900 text-white">
@@ -1487,7 +1487,7 @@ export function StorefrontView({
                       aria-busy={gpsBusy}
                       aria-label="Deteksi cabang terdekat dengan GPS"
                       title="Cari cabang terdekat pakai GPS"
-                      className="px-3 py-2.5 text-xs font-semibold bg-teal-500/20 hover:bg-teal-500/30 text-teal-200 border border-teal-400/30 rounded-xl whitespace-nowrap transition-colors"
+                      className="min-h-[44px] px-3.5 py-2.5 text-xs font-semibold bg-teal-500/20 hover:bg-teal-500/30 text-teal-200 border border-teal-400/30 rounded-xl whitespace-nowrap transition-colors"
                     >
                       {gpsBusy ? 'Mencari...' : 'GPS'}
                     </button>
@@ -1495,38 +1495,38 @@ export function StorefrontView({
                 </div>
               </div>
 
-              {/* Right Hero Trust Highlights */}
-              <div className="lg:col-span-5 grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-1 gap-3">
-                <div className="flex items-start gap-3.5 p-3.5 rounded-2xl bg-white/[0.06] border border-white/10 backdrop-blur-sm">
-                  <div className="w-9 h-9 rounded-xl bg-teal-500/20 text-teal-300 flex items-center justify-center shrink-0">
+              {/* Right Hero Trust Highlights (Horizontal Scrollable Pills on Mobile/Tablet, Stacked on Desktop) */}
+              <div className="lg:col-span-5 flex overflow-x-auto no-scrollbar gap-2.5 pb-0.5 lg:grid lg:grid-cols-1 lg:gap-3">
+                <div className="min-w-[215px] lg:min-w-0 flex items-start gap-3 p-3 sm:p-3.5 rounded-2xl bg-white/[0.06] border border-white/10 backdrop-blur-sm shrink-0">
+                  <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-teal-500/20 text-teal-300 flex items-center justify-center shrink-0">
                     <Truck className="w-4 h-4" />
                   </div>
                   <div className="min-w-0">
-                    <div className="text-sm font-semibold text-white truncate">
+                    <div className="text-xs sm:text-sm font-semibold text-white truncate">
                       {activeFulfillmentBranch?.name ?? storeSettings.storeName}
                     </div>
-                    <div className="text-xs text-slate-300 mt-0.5">
-                      Ambil di toko Rp 0 · Antar kurir &amp; COD tersedia
+                    <div className="text-[11px] sm:text-xs text-slate-300 mt-0.5">
+                      Ambil di toko Rp 0 · Kurir &amp; COD
                     </div>
                   </div>
                 </div>
-                <div className="flex items-start gap-3.5 p-3.5 rounded-2xl bg-white/[0.06] border border-white/10 backdrop-blur-sm">
-                  <div className="w-9 h-9 rounded-xl bg-emerald-500/20 text-emerald-300 flex items-center justify-center shrink-0">
+                <div className="min-w-[215px] lg:min-w-0 flex items-start gap-3 p-3 sm:p-3.5 rounded-2xl bg-white/[0.06] border border-white/10 backdrop-blur-sm shrink-0">
+                  <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-emerald-500/20 text-emerald-300 flex items-center justify-center shrink-0">
                     <Clock className="w-4 h-4" />
                   </div>
                   <div>
-                    <div className="text-sm font-semibold text-white">Ready-Stock &amp; Pre-Order</div>
-                    <div className="text-xs text-slate-300 mt-0.5">{heroPoSummary.highlight}</div>
+                    <div className="text-xs sm:text-sm font-semibold text-white">Ready-Stock &amp; Pre-Order</div>
+                    <div className="text-[11px] sm:text-xs text-slate-300 mt-0.5 line-clamp-2">{heroPoSummary.highlight}</div>
                   </div>
                 </div>
-                <div className="flex items-start gap-3.5 p-3.5 rounded-2xl bg-white/[0.06] border border-white/10 backdrop-blur-sm">
-                  <div className="w-9 h-9 rounded-xl bg-amber-500/20 text-amber-300 flex items-center justify-center shrink-0">
+                <div className="min-w-[215px] lg:min-w-0 flex items-start gap-3 p-3 sm:p-3.5 rounded-2xl bg-white/[0.06] border border-white/10 backdrop-blur-sm shrink-0">
+                  <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-amber-500/20 text-amber-300 flex items-center justify-center shrink-0">
                     <Sparkles className="w-4 h-4" />
                   </div>
                   <div>
-                    <div className="text-sm font-semibold text-white">Bayar Praktis &amp; Aman</div>
-                    <div className="text-xs text-slate-300 mt-0.5">
-                      QRIS, Transfer Bank, COD, plus nota otomatis via WhatsApp
+                    <div className="text-xs sm:text-sm font-semibold text-white">Bayar Praktis &amp; Aman</div>
+                    <div className="text-[11px] sm:text-xs text-slate-300 mt-0.5">
+                      QRIS, Transfer, COD &amp; Nota WA
                     </div>
                   </div>
                 </div>
@@ -1673,7 +1673,7 @@ export function StorefrontView({
                 )}
               </div>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+              <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-3 sm:gap-5">
                 {filteredVariants.map((variant) => {
                   const branchStock = activeFulfillmentBranch
                     ? stocks.find(
@@ -1705,16 +1705,16 @@ export function StorefrontView({
                       }
                     : availableQty <= 0
                       ? {
-                          label: 'Stok Habis',
+                          label: 'Habis',
                           tone: 'text-rose-700 bg-rose-50 border-rose-200',
                         }
                       : availableQty <= reorderThreshold
                         ? {
-                            label: 'Stok Menipis',
+                            label: 'Menipis',
                             tone: 'text-amber-800 bg-amber-50 border-amber-200',
                           }
                         : {
-                            label: 'Ready-Stock',
+                            label: 'Ready',
                             tone: 'text-emerald-800 bg-emerald-50 border-emerald-200',
                           };
 
@@ -1733,39 +1733,39 @@ export function StorefrontView({
                   return (
                     <article
                       key={variant.id}
-                      className="group h-full bg-white border border-slate-200/90 hover:border-teal-300/80 hover:shadow-lg hover:shadow-slate-900/5 rounded-2xl p-4 flex flex-col justify-between gap-4 transition-all duration-200 hover:-translate-y-0.5"
+                      className="group h-full bg-white border border-slate-200/90 hover:border-teal-300/80 hover:shadow-lg hover:shadow-slate-900/5 rounded-2xl p-2.5 sm:p-4 flex flex-col justify-between gap-2.5 sm:gap-4 transition-all duration-200"
                     >
-                      <div className="space-y-3.5">
+                      <div className="space-y-2.5 sm:space-y-3">
                         <ProductIllustration variant={variant} />
 
                         <div className="space-y-1">
-                          <div className="flex items-start justify-between gap-2">
-                            <h2 className="text-base font-bold text-slate-900 leading-snug group-hover:text-teal-800 transition-colors">
+                          <div className="flex items-start justify-between gap-1.5">
+                            <h2 className="text-xs sm:text-sm lg:text-base font-bold text-slate-900 leading-snug line-clamp-2 group-hover:text-teal-800 transition-colors">
                               {variant.productName}
                             </h2>
                             <span
-                              className={`shrink-0 inline-flex items-center px-2 py-0.5 text-[11px] font-semibold rounded-full border whitespace-nowrap ${stockStatus.tone}`}
+                              className={`shrink-0 inline-flex items-center px-1.5 sm:px-2 py-0.5 text-[10px] sm:text-[11px] font-semibold rounded-full border whitespace-nowrap ${stockStatus.tone}`}
                             >
                               {stockStatus.label}
                             </span>
                           </div>
-                          <p className="text-xs text-slate-500">{variant.variantName}</p>
+                          <p className="text-[11px] sm:text-xs text-slate-500 truncate">{variant.variantName}</p>
                         </div>
 
-                        <div className="text-xs text-slate-500 flex flex-wrap items-center justify-between gap-1 bg-slate-50 rounded-lg px-2.5 py-1.5">
+                        <div className="text-[11px] sm:text-xs text-slate-500 flex flex-wrap items-center justify-between gap-1 bg-slate-50 rounded-lg px-2 py-1.5">
                           {variant.isPreorder ? (
                             <>
-                              <span>Sisa kuota <strong className="text-slate-800 font-mono">{Math.max(0, poQuotaLeft)}</strong></span>
-                              <span className="font-mono text-[11px]">Kirim {variant.preorderEstShipDate || 'Segera'}</span>
+                              <span>Kuota <strong className="text-slate-800 font-mono">{Math.max(0, poQuotaLeft)}</strong></span>
+                              <span className="font-mono text-[10px] sm:text-[11px] truncate">{variant.preorderEstShipDate || 'Segera'}</span>
                             </>
                           ) : (
                             <>
                               <span>
-                                Stok {activeFulfillmentBranch?.city ?? 'Cabang'}:{' '}
+                                Stok:{' '}
                                 <strong className="text-slate-900 font-mono">{availableQty}</strong>
                               </span>
                               {availableQty > 0 ? (
-                                <span className="text-emerald-700 font-medium">Siap kirim</span>
+                                <span className="text-emerald-700 font-medium">Siap</span>
                               ) : altStockBranch ? (
                                 <button
                                   type="button"
@@ -1775,9 +1775,9 @@ export function StorefrontView({
                                     setGeoEstimate(null);
                                     lastEstimatedKeyRef.current = '';
                                   }}
-                                  className="text-teal-700 hover:underline font-semibold"
+                                  className="text-teal-700 hover:underline font-semibold truncate"
                                 >
-                                  Ada di {altStockBranch.city} →
+                                  Di {altStockBranch.city} →
                                 </button>
                               ) : (
                                 <span className="text-rose-600">Habis</span>
@@ -1787,25 +1787,25 @@ export function StorefrontView({
                         </div>
                       </div>
 
-                      <div className="space-y-3 pt-3 border-t border-slate-100">
-                        <div className="space-y-1">
-                          <div className="flex items-baseline justify-between gap-2">
-                            <span className="text-[11px] font-medium text-slate-500">
+                      <div className="space-y-2.5 pt-2.5 border-t border-slate-100">
+                        <div className="space-y-0.5">
+                          <div className="flex flex-wrap items-baseline justify-between gap-1">
+                            <span className="hidden sm:inline text-[11px] font-medium text-slate-500">
                               {priceTier === PriceTierType.MEMBER
-                                ? 'Harga Member'
+                                ? 'Member'
                                 : priceTier === PriceTierType.WHOLESALE
-                                  ? `Grosir (≥${variant.wholesaleMinQty} pcs)`
+                                  ? `Grosir (≥${variant.wholesaleMinQty})`
                                   : 'Harga'}
                             </span>
-                            <span className="text-lg font-extrabold text-slate-900 font-mono tabular-nums whitespace-nowrap">
+                            <span className="text-sm sm:text-base lg:text-lg font-extrabold text-teal-900 sm:text-slate-900 font-mono tabular-nums whitespace-nowrap">
                               {formatIDR(displayPrice)}
                             </span>
                           </div>
                           {priceTier === PriceTierType.RETAIL &&
                             storeSettings.enabledPriceTiers.WHOLESALE &&
                             decCompare(variant.wholesalePrice, variant.basePrice) < 0 && (
-                              <div className="text-[11px] text-teal-700 font-medium text-right">
-                                Hemat Grosir ≥{variant.wholesaleMinQty} pcs:{' '}
+                              <div className="text-[10px] sm:text-[11px] text-teal-700 font-medium sm:text-right truncate">
+                                Grosir ≥{variant.wholesaleMinQty}:{' '}
                                 <span className="font-mono font-semibold">
                                   {formatIDR(variant.wholesalePrice)}
                                 </span>
@@ -1813,36 +1813,36 @@ export function StorefrontView({
                             )}
                         </div>
 
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-1.5 sm:gap-2">
                           <a
                             href={buildAdminWhatsappHref(variant)}
                             target="_blank"
                             rel="noopener noreferrer"
                             aria-label={`Tanya Admin WhatsApp tentang ${variant.productName}`}
                             title="Tanya lewat WhatsApp"
-                            className="inline-flex items-center justify-center w-10 h-10 shrink-0 text-emerald-700 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-xl transition-colors"
+                            className="inline-flex items-center justify-center w-9 h-9 sm:w-10 sm:h-10 shrink-0 text-emerald-700 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-xl transition-colors"
                           >
                             <MessageSquare className="w-4 h-4" />
                           </a>
                           {qtyInCart > 0 ? (
-                            <div className="flex-1 flex items-center justify-between h-10 px-1.5 bg-teal-50 border border-teal-300 rounded-xl">
+                            <div className="flex-1 flex items-center justify-between h-9 sm:h-10 px-1 bg-teal-50 border border-teal-300 rounded-xl">
                               <button
                                 type="button"
                                 onClick={() => handleUpdateQty(variant.id, -1)}
                                 aria-label={`Kurangi ${variant.productName}`}
-                                className="w-8 h-8 rounded-lg bg-white text-teal-900 font-bold hover:bg-teal-100 transition-colors shadow-2xs"
+                                className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-white text-teal-900 font-bold hover:bg-teal-100 transition-colors shadow-2xs"
                               >
                                 −
                               </button>
-                              <span className="text-sm font-bold font-mono tabular-nums text-teal-950">
-                                {qtyInCart} di keranjang
+                              <span className="text-xs sm:text-sm font-bold font-mono tabular-nums text-teal-950">
+                                {qtyInCart}
                               </span>
                               <button
                                 type="button"
                                 onClick={() => handleUpdateQty(variant.id, 1)}
-                                disabled={!variant.isPreorder && qtyInCart >= availableQty}
+                                disabled={qtyInCart >= getMaxAllowedQty(variant.id)}
                                 aria-label={`Tambah ${variant.productName}`}
-                                className="w-8 h-8 rounded-lg bg-teal-700 text-white font-bold hover:bg-teal-800 disabled:opacity-40 transition-colors shadow-2xs"
+                                className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-teal-700 text-white font-bold hover:bg-teal-800 disabled:opacity-40 transition-colors shadow-2xs"
                               >
                                 +
                               </button>
@@ -1853,15 +1853,15 @@ export function StorefrontView({
                               disabled={isSoldOut}
                               onClick={() => handleAddToCart(variant.id)}
                               aria-label={`Tambah ${variant.productName} ke keranjang`}
-                              className="flex-1 inline-flex items-center justify-center gap-1.5 h-10 px-4 text-xs font-semibold text-white bg-gradient-to-r from-teal-700 to-emerald-600 hover:from-teal-800 hover:to-emerald-700 disabled:from-slate-300 disabled:to-slate-300 disabled:text-slate-500 rounded-xl shadow-xs transition-all whitespace-nowrap"
+                              className="flex-1 inline-flex items-center justify-center gap-1 h-9 sm:h-10 px-2.5 sm:px-3 text-[11px] sm:text-xs font-semibold text-white bg-gradient-to-r from-teal-700 to-emerald-600 hover:from-teal-800 hover:to-emerald-700 disabled:from-slate-300 disabled:to-slate-300 disabled:text-slate-500 rounded-xl shadow-xs transition-all whitespace-nowrap"
                             >
-                              <Plus className="w-4 h-4 shrink-0" />
+                              <Plus className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
                               <span>
                                 {isSoldOut
-                                  ? 'Stok Habis'
+                                  ? 'Habis'
                                   : variant.isPreorder
-                                    ? 'Pesan Pre-Order'
-                                    : 'Tambah ke Keranjang'}
+                                    ? 'Pre-Order'
+                                    : 'Tambah'}
                               </span>
                             </button>
                           )}
@@ -1876,13 +1876,13 @@ export function StorefrontView({
         </>
       )}
 
-      {/* Floating Quick Cart Pill Bar */}
+      {/* Floating Quick Cart Pill Bar (Docked cleanly above Android Bottom Nav on < md) */}
       {totalCartItems > 0 && !cartOpen && (
-        <div className="fixed bottom-4 left-4 right-4 sm:left-auto sm:right-6 z-30">
+        <div className="fixed bottom-[calc(68px+env(safe-area-inset-bottom))] md:bottom-6 left-3 right-3 sm:left-auto sm:right-6 z-30">
           <button
             type="button"
             onClick={() => onCartOpenChange(true)}
-            className="w-full sm:w-auto inline-flex items-center justify-between gap-4 px-5 py-3.5 min-h-[52px] text-sm font-bold text-white bg-gradient-to-r from-teal-700 to-emerald-600 hover:from-teal-800 hover:to-emerald-700 rounded-2xl sm:rounded-full shadow-xl shadow-teal-900/25 transition-all hover:-translate-y-0.5"
+            className="w-full sm:w-auto inline-flex items-center justify-between gap-4 px-4 sm:px-5 py-3 min-h-[50px] text-sm font-bold text-white bg-gradient-to-r from-teal-700 to-emerald-600 hover:from-teal-800 hover:to-emerald-700 rounded-2xl sm:rounded-full shadow-xl shadow-teal-900/25 transition-all"
           >
             <span className="inline-flex items-center gap-2.5">
               <span className="w-7 h-7 rounded-full bg-white/20 flex items-center justify-center text-xs font-extrabold tabular-nums">
@@ -2419,7 +2419,7 @@ export function StorefrontView({
             </div>
 
             {cartDetails.length > 0 && (
-              <div className="p-5 border-t border-slate-200 bg-slate-50 space-y-3 shrink-0">
+              <div className="p-4 sm:p-5 pb-[max(1.125rem,env(safe-area-inset-bottom))] border-t border-slate-200 bg-slate-50 space-y-3 shrink-0">
                 <div className="space-y-1 text-xs">
                   <div className="flex justify-between text-slate-600">
                     <span>Subtotal</span>

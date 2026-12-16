@@ -3,12 +3,30 @@
 @layer base {
   html {
     scroll-behavior: smooth;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+    overscroll-behavior-y: contain;
   }
 
   body {
     font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
-    background-color: #f8fafc;
+    background-color: #f4f7f9;
     color: #0f172a;
+    overflow-x: clip;
+    -webkit-tap-highlight-color: transparent;
+    min-height: 100dvh;
+  }
+
+  button,
+  a,
+  select,
+  input,
+  textarea {
+    touch-action: manipulation;
+  }
+
+  button:not(:disabled):active {
+    transform: scale(0.985);
   }
 
   code,
@@ -22,6 +40,14 @@
   h3 {
     text-wrap: balance;
   }
+}
+
+.safe-pb {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+}
+
+.safe-pt {
+  padding-top: env(safe-area-inset-top);
 }
 
 .no-scrollbar::-webkit-scrollbar {

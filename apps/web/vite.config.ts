@@ -24,9 +24,10 @@ export default defineConfig(() => {
           short_name: 'Tokoku',
           description:
             'Aplikasi Kasir POS Offline-First, Katalog Toko, Stok Multi-Cabang & Akuntansi untuk UMKM.',
-          theme_color: '#0f172a',
+          theme_color: '#0f766e',
           background_color: '#f8fafc',
           display: 'standalone',
+          orientation: 'any',
           start_url: '/',
           scope: '/',
           icons: [

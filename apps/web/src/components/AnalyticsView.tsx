@@ -344,7 +344,7 @@ export function AnalyticsView({
 
       {/* Quick Action Bar for Non-IT Owners & Admins */}
       {onNavigateSection && (
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
           {(
             [
               {
@@ -352,49 +352,54 @@ export function AnalyticsView({
                 title: 'Buka Kasir',
                 sub: 'Jual langsung di toko',
                 icon: MonitorSmartphone,
-                tone: 'bg-teal-50 text-teal-800 border-teal-200 hover:bg-teal-100',
+                tone: 'bg-teal-50/90 text-teal-900 border-teal-200/90 hover:bg-teal-100/80',
+                iconBg: 'bg-teal-600 text-white',
               },
               {
                 sec: 'whatsapp' as const,
                 title: 'Pesanan & WA',
                 sub: 'Proses order & catat WA',
                 icon: MessageSquare,
-                tone: 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100',
+                tone: 'bg-emerald-50/90 text-emerald-900 border-emerald-200/90 hover:bg-emerald-100/80',
+                iconBg: 'bg-emerald-600 text-white',
               },
               {
                 sec: 'inventory' as const,
                 title: 'Produk & Stok',
                 sub: 'Tambah barang & harga',
                 icon: Plus,
-                tone: 'bg-sky-50 text-sky-800 border-sky-200 hover:bg-sky-100',
+                tone: 'bg-sky-50/90 text-sky-900 border-sky-200/90 hover:bg-sky-100/80',
+                iconBg: 'bg-sky-600 text-white',
               },
               {
                 sec: 'promo' as const,
                 title: 'Promo & Pelanggan',
                 sub: 'Voucher & daftar member',
                 icon: Tag,
-                tone: 'bg-indigo-50 text-indigo-800 border-indigo-200 hover:bg-indigo-100',
+                tone: 'bg-indigo-50/90 text-indigo-900 border-indigo-200/90 hover:bg-indigo-100/80',
+                iconBg: 'bg-indigo-600 text-white',
               },
               {
                 sec: 'accounting' as const,
                 title: 'Catat Pengeluaran',
                 sub: 'Listrik, sewa, & laba',
                 icon: Wallet,
-                tone: 'bg-amber-50 text-amber-900 border-amber-200 hover:bg-amber-100',
+                tone: 'bg-amber-50/90 text-amber-950 border-amber-200/90 hover:bg-amber-100/80',
+                iconBg: 'bg-amber-600 text-white',
               },
             ] as const
           ).map((item) => {
             const Icon = item.icon;
-            const effectiveChartMode = branches.length > 1 ? chartMode : 'DAILY';
-
-  return (
+            return (
               <button
                 key={item.sec}
                 type="button"
                 onClick={() => onNavigateSection(item.sec)}
-                className={`p-3 rounded-xl border text-left transition-all flex items-start gap-2.5 ${item.tone}`}
+                className={`min-h-[62px] p-3 sm:p-3.5 rounded-2xl border text-left transition-all shadow-2xs flex items-center gap-3 ${item.tone}`}
               >
-                <Icon className="w-4 h-4 shrink-0 mt-0.5" />
+                <span className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 shadow-2xs ${item.iconBg}`}>
+                  <Icon className="w-4 h-4" />
+                </span>
                 <div className="min-w-0">
                   <div className="text-xs font-bold leading-tight truncate">{item.title}</div>
                   <div className="text-[11px] opacity-80 leading-tight mt-0.5 line-clamp-1">
@@ -408,16 +413,16 @@ export function AnalyticsView({
       )}
 
       {/* Period Filter Strip */}
-      <div className="bg-white border border-slate-200 rounded-lg px-4 py-2.5 space-y-2.5">
+      <div className="bg-white border border-slate-200/85 rounded-2xl px-4 py-3 space-y-2.5 shadow-2xs">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="inline-flex items-center gap-1 p-0.5 bg-slate-100 rounded-md max-w-full overflow-x-auto">
+          <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-xl max-w-full overflow-x-auto">
             <Calendar className="w-3.5 h-3.5 text-slate-500 ml-1.5 mr-0.5 shrink-0" />
             {ANALYTICS_DATE_PRESETS.map((p) => (
               <button
                 key={p.id}
                 type="button"
                 onClick={() => setDateRange(p.id)}
-                className={`px-2.5 py-1 text-xs font-medium rounded whitespace-nowrap ${
+                className={`px-3 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap transition-colors ${
                   dateRange === p.id
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -530,27 +535,27 @@ export function AnalyticsView({
       )}
 
       {/* Primary KPI Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white border border-slate-200 rounded-lg p-5">
-          <p className="text-xs font-medium text-slate-500">Omzet Bersih Diakui</p>
-          <p className="text-2xl font-semibold text-slate-900 mt-2 font-mono tabular-nums">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <div className="bg-white border border-slate-200/85 rounded-2xl p-3.5 sm:p-5 shadow-2xs">
+          <p className="text-[11px] sm:text-xs font-semibold text-slate-500 truncate">Omzet Bersih Diakui</p>
+          <p className="text-base sm:text-xl lg:text-2xl font-bold text-slate-900 mt-1.5 sm:mt-2 font-mono tabular-nums truncate">
             {formatIDR(metrics.recognizedRevenue)}
           </p>
-          <p className="text-xs text-slate-500 mt-2">
+          <p className="text-[11px] sm:text-xs text-slate-500 mt-1.5 sm:mt-2 leading-snug">
             Online/WA {formatIDR(metrics.onlineCashflow)} · POS {formatIDR(metrics.posCashflow)}
             {decCompare(metrics.totalDiscount, '0.00') > 0
               ? ` · Diskon ${formatIDR(metrics.totalDiscount)}`
               : ''}
           </p>
         </div>
-        <div className="bg-white border border-slate-200 rounded-lg p-5">
-          <div className="flex items-center justify-between gap-2">
-            <p className="text-xs font-medium text-slate-500">
-              {journals.length > 0 ? 'Untung Bersih (Laba Bersih)' : 'Margin Kotor Bersih'}
+        <div className="bg-white border border-slate-200/85 rounded-2xl p-3.5 sm:p-5 shadow-2xs">
+          <div className="flex items-center justify-between gap-1.5">
+            <p className="text-[11px] sm:text-xs font-semibold text-slate-500 truncate">
+              {journals.length > 0 ? 'Untung Bersih' : 'Margin Kotor'}
             </p>
             {journals.length > 0 && (
               <span
-                className={`px-1.5 py-0.5 text-[10px] font-semibold font-mono rounded ${
+                className={`px-1.5 py-0.5 text-[10px] font-bold font-mono rounded-full shrink-0 ${
                   decCompare(incomeStatement.netProfit, '0.00') < 0
                     ? 'bg-red-50 text-red-700'
                     : 'bg-teal-50 text-teal-800'
@@ -561,7 +566,7 @@ export function AnalyticsView({
             )}
           </div>
           <p
-            className={`text-2xl font-semibold mt-2 font-mono tabular-nums ${
+            className={`text-base sm:text-xl lg:text-2xl font-bold mt-1.5 sm:mt-2 font-mono tabular-nums truncate ${
               journals.length > 0 && decCompare(incomeStatement.netProfit, '0.00') < 0
                 ? 'text-red-700'
                 : 'text-teal-800'
@@ -569,8 +574,8 @@ export function AnalyticsView({
           >
             {formatIDR(journals.length > 0 ? incomeStatement.netProfit : metrics.grossMargin)}
           </p>
-          <div className="text-xs text-slate-500 mt-2 flex flex-wrap items-center justify-between gap-1">
-            <span>
+          <div className="text-[11px] sm:text-xs text-slate-500 mt-1.5 sm:mt-2 flex flex-wrap items-center justify-between gap-1">
+            <span className="leading-snug">
               HPP: <span className="font-mono tabular-nums">{formatIDR(metrics.totalCogs)}</span>
               {journals.length > 0 &&
               decCompare(incomeStatement.totalOperatingExpense, '0.00') > 0
@@ -581,48 +586,48 @@ export function AnalyticsView({
               <button
                 type="button"
                 onClick={() => onNavigateSection('accounting')}
-                className="text-teal-700 hover:underline font-medium inline-flex items-center gap-0.5"
+                className="text-teal-700 hover:underline font-semibold inline-flex items-center gap-0.5"
               >
                 Laba Rugi <ArrowRight className="w-3 h-3" />
               </button>
             )}
           </div>
         </div>
-        <div className="bg-white border border-slate-200 rounded-lg p-5">
-          <p className="text-xs font-medium text-slate-500">DP Pre-Order &amp; Piutang COD</p>
-          <p className="text-2xl font-semibold text-slate-900 mt-2 font-mono tabular-nums">
+        <div className="bg-white border border-slate-200/85 rounded-2xl p-3.5 sm:p-5 shadow-2xs">
+          <p className="text-[11px] sm:text-xs font-semibold text-slate-500 truncate">DP Pre-Order &amp; COD</p>
+          <p className="text-base sm:text-xl lg:text-2xl font-bold text-slate-900 mt-1.5 sm:mt-2 font-mono tabular-nums truncate">
             {formatIDR(metrics.poUnearnedLiability)}
           </p>
-          <p className="text-xs text-slate-500 mt-2">
-            Sisa Tagihan / COD:{' '}
-            <span className="font-mono tabular-nums text-amber-700 font-medium">
+          <p className="text-[11px] sm:text-xs text-slate-500 mt-1.5 sm:mt-2 leading-snug">
+            Sisa Tagihan:{' '}
+            <span className="font-mono tabular-nums text-amber-700 font-semibold">
               {formatIDR(metrics.codReceivable)}
             </span>
           </p>
         </div>
-        <div className="bg-white border border-slate-200 rounded-lg p-5">
-          <p className="text-xs font-medium text-slate-500">Pesanan Aktif &amp; Alert Stok</p>
-          <p className="text-2xl font-semibold text-slate-900 mt-2 font-mono tabular-nums">
-            {metrics.activeOrderCount} Aktif / {lowStockItems.length} Alert
+        <div className="bg-white border border-slate-200/85 rounded-2xl p-3.5 sm:p-5 shadow-2xs">
+          <p className="text-[11px] sm:text-xs font-semibold text-slate-500 truncate">Pesanan &amp; Alert Stok</p>
+          <p className="text-base sm:text-xl lg:text-2xl font-bold text-slate-900 mt-1.5 sm:mt-2 font-mono tabular-nums truncate">
+            {metrics.activeOrderCount} Aktif · {lowStockItems.length} Alert
           </p>
-          <p className="text-xs text-slate-500 mt-2">
+          <p className="text-[11px] sm:text-xs text-slate-500 mt-1.5 sm:mt-2 leading-snug">
             {metrics.cancelledOrderCount > 0
               ? `${metrics.cancelledOrderCount} batal/retur · `
               : ''}
             {lowStockItems.length > 0
-              ? `${lowStockItems.length} SKU di bawah reorder point`
-              : 'Seluruh stok di atas ambang aman'}
+              ? `${lowStockItems.length} SKU perlu restok`
+              : 'Seluruh stok aman'}
           </p>
         </div>
       </div>
 
       {/* Payment Method Strip */}
       {paymentBreakdown.length > 0 && (
-        <div className="bg-white border border-slate-200 rounded-lg p-4">
-          <div className="flex items-center justify-between gap-2 mb-3">
+        <div className="bg-white border border-slate-200/85 rounded-2xl p-4 sm:p-5 shadow-2xs">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
             <div className="flex items-center gap-1.5">
               <CreditCard className="w-4 h-4 text-teal-700" />
-              <h2 className="text-xs font-semibold text-slate-900">
+              <h2 className="text-xs font-bold text-slate-900">
                 Rekap Pembayaran Masuk (Periode Terpilih)
               </h2>
             </div>
@@ -634,10 +639,10 @@ export function AnalyticsView({
             {paymentBreakdown.map((pm) => (
               <div
                 key={pm.method}
-                className="bg-slate-50 border border-slate-200/80 rounded-lg px-3 py-2.5"
+                className="bg-slate-50/90 border border-slate-200/80 rounded-xl px-3 py-2.5"
               >
                 <div className="text-[11px] font-medium text-slate-600 truncate">{pm.label}</div>
-                <div className="text-sm font-bold font-mono text-slate-900 mt-0.5 tabular-nums">
+                <div className="text-sm font-bold font-mono text-slate-900 mt-0.5 tabular-nums truncate">
                   {formatIDR(pm.amount)}
                 </div>
                 <div className="text-[10px] text-slate-500 mt-0.5">

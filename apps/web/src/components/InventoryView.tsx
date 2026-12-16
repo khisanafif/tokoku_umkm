@@ -962,21 +962,21 @@ export function InventoryView({
   };
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-4">
+    <div className="space-y-5 sm:space-y-6">
+      <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900">
             {canManageStock ? 'Produk, Stok & Cabang Multi-Gudang' : 'Ketersediaan Stok & Katalog Cabang'}
           </h1>
-          <p className="text-sm text-slate-500 mt-1">
+          <p className="text-xs sm:text-sm text-slate-500 mt-1">
             {canManageStock
               ? 'Kelola katalog SKU & Pre-Order, opname FIFO/Weighted Average, mutasi antar-cabang, dan profil cabang.'
               : 'Pantau ketersediaan stok siap jual, harga eceran/member/grosir, dan lokasi cabang aktif (read-only).'}
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 max-w-full">
-          <div className="inline-flex items-center p-1 bg-slate-100 border border-slate-200 rounded-md max-w-full overflow-x-auto">
+        <div className="flex flex-wrap items-center gap-2 max-w-full">
+          <div className="inline-flex items-center p-1 bg-slate-100 border border-slate-200/80 rounded-xl max-w-full overflow-x-auto">
             {(
               [
                 { id: 'STOCKS', label: canManageStock ? 'Stok & Mutasi' : 'Ketersediaan Stok' },
@@ -988,7 +988,7 @@ export function InventoryView({
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
-                className={`px-3 py-1.5 text-xs font-medium rounded whitespace-nowrap transition-colors ${
+                className={`px-3.5 py-2 text-xs font-semibold rounded-lg whitespace-nowrap transition-colors ${
                   activeTab === tab.id
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -1003,7 +1003,7 @@ export function InventoryView({
             <button
               type="button"
               onClick={openCreateProductModal}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-md whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-2 text-xs font-bold text-white bg-gradient-to-r from-teal-700 to-emerald-700 hover:from-teal-800 hover:to-emerald-800 rounded-xl whitespace-nowrap shadow-xs"
             >
               <Plus className="w-3.5 h-3.5" />
               Tambah Produk
@@ -1013,7 +1013,7 @@ export function InventoryView({
             <button
               type="button"
               onClick={() => setImportModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-teal-900 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-md whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-2 text-xs font-semibold text-teal-900 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-xl whitespace-nowrap"
             >
               <Upload className="w-3.5 h-3.5" />
               Impor CSV
@@ -1023,7 +1023,7 @@ export function InventoryView({
             <button
               type="button"
               onClick={handleExportProductsCsv}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-xl whitespace-nowrap"
             >
               <Download className="w-3.5 h-3.5" />
               Ekspor CSV
@@ -1033,7 +1033,7 @@ export function InventoryView({
             <button
               type="button"
               onClick={openCreateBranchForm}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-xl whitespace-nowrap"
             >
               <Building2 className="w-3.5 h-3.5" />
               Tambah Cabang
@@ -1055,10 +1055,10 @@ export function InventoryView({
 
       {/* TAB 1: PRODUK & SKU CRUD */}
       {activeTab === 'PRODUCTS' && (
-        <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-          <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-            <div className="relative flex-1 min-w-[220px] max-w-md">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+        <div className="bg-white border border-slate-200/85 rounded-2xl overflow-hidden shadow-2xs">
+          <div className="px-4 sm:px-5 py-4 border-b border-slate-200/80 flex flex-wrap items-center justify-between gap-3">
+            <div className="relative flex-1 min-w-[200px] max-w-md">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
               <label htmlFor="admin-product-search" className="sr-only">
                 Cari SKU atau nama produk
               </label>
@@ -1068,11 +1068,11 @@ export function InventoryView({
                 value={productSearch}
                 onChange={(e) => setProductSearch(e.target.value)}
                 placeholder="Cari SKU, nama produk, atau kategori..."
-                className="w-full pl-9 pr-3 py-1.5 text-sm border border-slate-300 rounded-md"
+                className="w-full pl-9 pr-3 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-600"
               />
             </div>
 
-            <div className="inline-flex items-center p-0.5 bg-slate-100 rounded-md max-w-full overflow-x-auto">
+            <div className="inline-flex items-center p-1 bg-slate-100 rounded-xl max-w-full overflow-x-auto">
               {(
                 [
                   { id: 'ALL', label: 'Semua' },
@@ -1085,7 +1085,7 @@ export function InventoryView({
                   key={f.id}
                   type="button"
                   onClick={() => setProductFilter(f.id)}
-                  className={`px-2.5 py-1 text-xs font-medium rounded whitespace-nowrap ${
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap transition-colors ${
                     productFilter === f.id
                       ? 'bg-white text-slate-900 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'

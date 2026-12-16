@@ -5,6 +5,7 @@ import {
   BarChart3,
   BookOpen,
   Boxes,
+  Clock,
   FileSpreadsheet,
   LogOut,
   Menu,
@@ -127,19 +128,21 @@ type AdminNavSection =
 const ADMIN_NAV_ITEMS: Array<{
   id: AdminNavSection;
   label: string;
+  shortLabel: string;
   breadcrumb: string;
   icon: React.ComponentType<{ className?: string }>;
 }> = [
-  { id: 'analytics', label: 'Beranda Toko', breadcrumb: 'Ringkasan Bisnis', icon: BarChart3 },
-  { id: 'pos', label: 'Kasir (POS)', breadcrumb: 'Kasir Fisik', icon: MonitorSmartphone },
-  { id: 'whatsapp', label: 'Pesanan & WA', breadcrumb: 'Pesanan, Pelunasan & WA', icon: MessageSquare },
-  { id: 'inventory', label: 'Produk & Stok', breadcrumb: 'Produk, Stok & Cabang', icon: Boxes },
-  { id: 'promo', label: 'Pelanggan & Promo', breadcrumb: 'Voucher Promo & Buku Pelanggan', icon: Tag },
-  { id: 'accounting', label: 'Keuangan & Staf', breadcrumb: 'Laporan Keuangan & Akun Staf', icon: BookOpen },
-  { id: 'settings', label: 'Pengaturan Toko', breadcrumb: 'Pengaturan Toko & UMKM', icon: Settings },
+  { id: 'analytics', label: 'Beranda Toko', shortLabel: 'Beranda', breadcrumb: 'Ringkasan Bisnis', icon: BarChart3 },
+  { id: 'pos', label: 'Kasir (POS)', shortLabel: 'Kasir', breadcrumb: 'Kasir Fisik', icon: MonitorSmartphone },
+  { id: 'whatsapp', label: 'Pesanan & WA', shortLabel: 'Pesanan', breadcrumb: 'Pesanan, Pelunasan & WA', icon: MessageSquare },
+  { id: 'inventory', label: 'Produk & Stok', shortLabel: 'Produk', breadcrumb: 'Produk, Stok & Cabang', icon: Boxes },
+  { id: 'promo', label: 'Pelanggan & Promo', shortLabel: 'Promo', breadcrumb: 'Voucher Promo & Buku Pelanggan', icon: Tag },
+  { id: 'accounting', label: 'Keuangan & Staf', shortLabel: 'Keuangan', breadcrumb: 'Laporan Keuangan & Akun Staf', icon: BookOpen },
+  { id: 'settings', label: 'Pengaturan Toko', shortLabel: 'Atur', breadcrumb: 'Pengaturan Toko & UMKM', icon: Settings },
   {
     id: 'integrations',
     label: 'Google Sheets',
+    shortLabel: 'Sheets',
     breadcrumb: 'Google Sheets, Drive & Forms',
     icon: FileSpreadsheet,
   },
@@ -1335,10 +1338,10 @@ export default function App() {
       {/* PORTAL 1 (DEFAULT): TAMPILAN UTAMA USER / PELANGGAN ONLY              */}
       {/* ===================================================================== */}
       {showCustomerStorefront && (
-        <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
+        <div className="min-h-dvh bg-[#f4f7f9] text-slate-900 flex flex-col">
           {/* Clean Modern E-Commerce Header */}
-          <header className="sticky top-0 z-30 bg-white/90 backdrop-blur-md border-b border-slate-200/80 shadow-2xs">
-            <div className="max-w-7xl mx-auto h-16 px-3 sm:px-6 lg:px-8 flex items-center justify-between gap-2 sm:gap-4">
+          <header className="sticky top-0 z-30 bg-white/92 backdrop-blur-md border-b border-slate-200/80 shadow-2xs safe-pt">
+            <div className="max-w-7xl mx-auto h-14 sm:h-16 px-3 sm:px-6 lg:px-8 flex items-center justify-between gap-2 sm:gap-4">
               {/* Left: Brand */}
               <button
                 type="button"
@@ -1348,12 +1351,17 @@ export default function App() {
                 <span className="w-9 h-9 rounded-xl bg-gradient-to-br from-teal-600 to-emerald-600 text-white flex items-center justify-center shrink-0 shadow-sm shadow-teal-700/20 group-hover:scale-105 transition-transform">
                   <Store className="w-4.5 h-4.5" />
                 </span>
-                <span className="text-base sm:text-lg font-extrabold tracking-tight text-slate-900 truncate">
-                  {storeSettings.storeName}
-                </span>
+                <div className="min-w-0">
+                  <span className="block text-sm sm:text-lg font-extrabold tracking-tight text-slate-900 truncate leading-tight">
+                    {storeSettings.storeName}
+                  </span>
+                  <span className="hidden sm:block text-[11px] font-medium text-teal-700 leading-tight">
+                    Belanja Langsung · Stok Real-Time
+                  </span>
+                </div>
               </button>
 
-              {/* Center: Segmented Pill Storefront Navigation */}
+              {/* Center: Segmented Pill Storefront Navigation (Tablet & Desktop) */}
               <nav
                 aria-label="Navigasi toko"
                 className="hidden md:flex items-center gap-1 p-1 bg-slate-100/90 rounded-full border border-slate-200/60"
@@ -1392,10 +1400,10 @@ export default function App() {
                   type="button"
                   onClick={() => setCartOpen(true)}
                   aria-label="Buka keranjang belanja"
-                  className="relative inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-sm font-semibold text-teal-950 bg-teal-50/80 border border-teal-200 hover:bg-teal-100 rounded-full whitespace-nowrap transition-colors min-h-[40px]"
+                  className="hidden md:inline-flex relative items-center gap-1.5 px-3 py-2 text-sm font-semibold text-teal-950 bg-teal-50/90 border border-teal-200 hover:bg-teal-100 rounded-full whitespace-nowrap transition-colors min-h-[42px]"
                 >
                   <ShoppingBag className="w-4 h-4 text-teal-700" />
-                  <span className="hidden sm:inline">Keranjang</span>
+                  <span>Keranjang</span>
                   {cartCount > 0 && (
                     <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 text-[11px] font-bold bg-teal-700 text-white rounded-full tabular-nums">
                       {cartCount}
@@ -1412,10 +1420,10 @@ export default function App() {
                       type="button"
                       onClick={handleCustomerSignOut}
                       aria-label="Keluar akun pelanggan"
-                      className="inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium text-slate-600 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg whitespace-nowrap min-h-[40px]"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-semibold text-slate-600 bg-white border border-slate-200 hover:bg-slate-50 rounded-xl whitespace-nowrap min-h-[40px]"
                     >
                       <LogOut className="w-3.5 h-3.5" />
-                      <span className="hidden sm:inline">Keluar</span>
+                      <span>Keluar</span>
                     </button>
                   </div>
                 ) : (
@@ -1423,7 +1431,7 @@ export default function App() {
                     type="button"
                     onClick={handleOpenCustomerLogin}
                     disabled={authBusy}
-                    className="inline-flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-2 text-xs sm:text-sm font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg whitespace-nowrap disabled:opacity-60 min-h-[40px]"
+                    className="inline-flex items-center gap-1.5 sm:gap-2 px-3 py-2 text-xs sm:text-sm font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-xl whitespace-nowrap disabled:opacity-60 min-h-[40px]"
                   >
                     <UserIcon className="w-3.5 h-3.5 shrink-0" />
                     <span className="sm:hidden">Masuk</span>
@@ -1435,7 +1443,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setAdminPreviewStorefront(false)}
-                    className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-lg whitespace-nowrap min-h-[40px]"
+                    className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-semibold text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-xl whitespace-nowrap min-h-[40px]"
                   >
                     <ArrowLeft className="w-3.5 h-3.5" />
                     <span className="hidden sm:inline">Kembali ke Admin</span>
@@ -1443,30 +1451,6 @@ export default function App() {
                   </button>
                 )}
               </div>
-            </div>
-
-            {/* Compact Mobile Storefront Tabs */}
-            <div className="md:hidden border-t border-slate-100 bg-white px-4 py-1.5 flex items-center gap-1">
-              {(
-                [
-                  { id: 'CATALOG', label: 'Katalog' },
-                  { id: 'PREORDER', label: 'Pre-Order' },
-                  { id: 'ORDERS', label: 'Pesanan Saya' },
-                ] as const
-              ).map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setStorefrontTab(item.id)}
-                  className={`flex-1 py-1.5 text-xs font-medium rounded-md ${
-                    storefrontTab === item.id
-                      ? 'bg-teal-50 text-teal-800'
-                      : 'text-slate-600'
-                  }`}
-                >
-                  {item.label}
-                </button>
-              ))}
             </div>
           </header>
 
@@ -1492,7 +1476,7 @@ export default function App() {
             </div>
           )}
 
-          <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
+          <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-6 lg:py-8">
             <StorefrontView
               branches={branches}
               variants={variants}
@@ -1519,7 +1503,11 @@ export default function App() {
             />
           </main>
 
-          <footer className={`border-t border-slate-200 bg-white mt-12 ${cartCount > 0 ? 'pb-20 sm:pb-0' : ''}`}>
+          <footer
+            className={`border-t border-slate-200 bg-white mt-8 sm:mt-12 ${
+              cartCount > 0 ? 'pb-36 md:pb-0' : 'pb-24 md:pb-0'
+            }`}
+          >
             <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500">
               <div>
                 <span className="font-semibold text-slate-800">{storeSettings.storeName}</span> — Belanja langsung dari{' '}
@@ -1537,7 +1525,7 @@ export default function App() {
                   href={`https://wa.me/${normalizeWaPhone(storeSettings.storeWhatsapp)}?text=${encodeURIComponent(`Halo ${storeSettings.storeName}, saya ingin bertanya mengenai produk & pemesanan.`)}`}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-xl whitespace-nowrap"
                 >
                   <MessageSquare className="w-3.5 h-3.5" />
                   Chat WhatsApp Toko
@@ -1545,6 +1533,66 @@ export default function App() {
               )}
             </div>
           </footer>
+
+          {/* Native Android Bottom Navigation Bar for Storefront Customers (< md) */}
+          <nav
+            aria-label="Navigasi cepat pelanggan"
+            className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200/90 px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] grid grid-cols-4 gap-1 shadow-[0_-4px_20px_rgba(15,23,42,0.06)] no-print"
+          >
+            <button
+              type="button"
+              onClick={() => setStorefrontTab('CATALOG')}
+              className={`flex flex-col items-center justify-center py-1.5 rounded-xl text-[11px] font-semibold transition-colors ${
+                storefrontTab === 'CATALOG'
+                  ? 'text-teal-800 bg-teal-50'
+                  : 'text-slate-500 hover:text-slate-900'
+              }`}
+            >
+              <Store className="w-4.5 h-4.5 mb-0.5" />
+              <span>Katalog</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setStorefrontTab('PREORDER')}
+              className={`flex flex-col items-center justify-center py-1.5 rounded-xl text-[11px] font-semibold transition-colors ${
+                storefrontTab === 'PREORDER'
+                  ? 'text-teal-800 bg-teal-50'
+                  : 'text-slate-500 hover:text-slate-900'
+              }`}
+            >
+              <Clock className="w-4.5 h-4.5 mb-0.5" />
+              <span>Pre-Order</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setCartOpen(true)}
+              className={`relative flex flex-col items-center justify-center py-1.5 rounded-xl text-[11px] font-semibold transition-colors ${
+                cartOpen
+                  ? 'text-teal-800 bg-teal-50'
+                  : 'text-slate-500 hover:text-slate-900'
+              }`}
+            >
+              <ShoppingBag className="w-4.5 h-4.5 mb-0.5" />
+              <span>Keranjang</span>
+              {cartCount > 0 && (
+                <span className="absolute top-1 right-4 min-w-[18px] h-[18px] px-1 text-[10px] font-bold bg-teal-700 text-white rounded-full flex items-center justify-center tabular-nums">
+                  {cartCount}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setStorefrontTab('ORDERS')}
+              className={`flex flex-col items-center justify-center py-1.5 rounded-xl text-[11px] font-semibold transition-colors ${
+                storefrontTab === 'ORDERS'
+                  ? 'text-teal-800 bg-teal-50'
+                  : 'text-slate-500 hover:text-slate-900'
+              }`}
+            >
+              <PackageCheck className="w-4.5 h-4.5 mb-0.5" />
+              <span>Pesanan</span>
+            </button>
+          </nav>
         </div>
       )}
 
@@ -1552,14 +1600,14 @@ export default function App() {
       {/* PORTAL 2: PORTAL KASIR (SIMPLE, FOKUS POS, TANPA SIDEBAR RIBET)        */}
       {/* ===================================================================== */}
       {showKasirPortal && staffSession && (
-        <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
-          <header className="min-h-[56px] py-2 bg-white border-b border-slate-200 px-4 sm:px-6 flex flex-wrap items-center justify-between gap-2 shrink-0">
-            <div className="flex items-center gap-3 min-w-0">
+        <div className="min-h-dvh bg-[#f4f7f9] text-slate-900 flex flex-col">
+          <header className="sticky top-0 z-30 min-h-[56px] py-2 bg-white/95 backdrop-blur-md border-b border-slate-200/90 px-3 sm:px-6 flex flex-wrap items-center justify-between gap-2 shrink-0 shadow-2xs safe-pt">
+            <div className="flex items-center gap-2.5 min-w-0">
               <div className="flex items-center gap-2 shrink-0">
-                <span className="w-7 h-7 rounded-md bg-teal-700 text-white flex items-center justify-center">
+                <span className="w-8 h-8 rounded-xl bg-gradient-to-br from-teal-600 to-emerald-600 text-white flex items-center justify-center shadow-xs">
                   <MonitorSmartphone className="w-4 h-4" />
                 </span>
-                <span className="text-sm font-bold text-slate-900 whitespace-nowrap">
+                <span className="text-sm font-bold text-slate-900 truncate max-w-[140px] sm:max-w-none">
                   {storeSettings.storeName} · Kasir
                 </span>
               </div>
@@ -1567,7 +1615,7 @@ export default function App() {
               <span className="text-slate-300 hidden sm:inline">|</span>
 
               {staffSession.branchId && staffSession.branchId !== 'ALL' ? (
-                <span className="px-2.5 py-1 text-xs font-semibold bg-teal-50 border border-teal-200 text-teal-900 rounded-md truncate max-w-[200px]">
+                <span className="px-2.5 py-1.5 text-xs font-semibold bg-teal-50 border border-teal-200 text-teal-900 rounded-lg truncate max-w-[160px] sm:max-w-[220px]">
                   {activePosBranch ? `${activePosBranch.code} — ${activePosBranch.city}` : 'Memuat cabang...'}
                 </span>
               ) : activePosBranch ? (
@@ -1575,7 +1623,7 @@ export default function App() {
                   aria-label="Pilih cabang kasir"
                   value={activePosBranch.id}
                   onChange={(e) => setSelectedBranchId(e.target.value)}
-                  className="px-2.5 py-1.5 text-xs font-medium bg-slate-50 border border-slate-300 rounded-md text-slate-900 max-w-[180px]"
+                  className="px-2.5 py-1.5 min-h-[38px] text-xs font-semibold bg-slate-50 border border-slate-300 rounded-lg text-slate-900 max-w-[180px]"
                 >
                   {posSelectableBranches.map((b) => (
                     <option key={b.id} value={b.id}>
@@ -1588,18 +1636,20 @@ export default function App() {
               )}
             </div>
 
-            <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
                 onClick={() => void refreshBootstrap()}
                 disabled={syncingData}
                 title="Muat ulang data terbaru dari server"
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-600 bg-slate-50 border border-slate-200 hover:bg-slate-100 rounded-md whitespace-nowrap disabled:opacity-60"
+                className="inline-flex items-center gap-1.5 min-h-[38px] px-2.5 py-1.5 text-xs font-semibold text-slate-600 bg-slate-50 border border-slate-200 hover:bg-slate-100 rounded-xl whitespace-nowrap disabled:opacity-60"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${syncingData ? 'animate-spin' : ''}`} />
                 <span className="hidden md:inline">{syncingData ? 'Menyegarkan...' : 'Segarkan'}</span>
               </button>
-              <PWAInstallButton />
+              <div className="hidden sm:block">
+                <PWAInstallButton />
+              </div>
               <div className="hidden sm:flex flex-col text-right leading-tight">
                 <span className="text-xs font-semibold text-slate-900">
                   {staffSession.fullName}
@@ -1611,7 +1661,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={handleStaffLogout}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-xl whitespace-nowrap"
               >
                 <LogOut className="w-3.5 h-3.5" />
                 Keluar
@@ -1619,7 +1669,7 @@ export default function App() {
             </div>
           </header>
 
-          <main className="flex-1 p-4 sm:p-6 max-w-[1440px] w-full mx-auto">
+          <main className="flex-1 p-3 sm:p-5 lg:p-6 max-w-[1440px] w-full mx-auto">
             <Suspense fallback={<ViewLoadingFallback />}>
               {activePosBranch ? (
                 <PosView
@@ -1651,25 +1701,25 @@ export default function App() {
       {/* PORTAL 2B: PORTAL RESTOCKER (FOKUS PICKING LIST, STOK & CHAT CABANG)  */}
       {/* ===================================================================== */}
       {showRestockerPortal && staffSession && (
-        <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
-          <header className="min-h-[56px] py-2 bg-white border-b border-slate-200 px-4 sm:px-6 flex flex-wrap items-center justify-between gap-2 shrink-0">
-            <div className="flex items-center gap-3 min-w-0">
+        <div className="min-h-dvh bg-[#f4f7f9] text-slate-900 flex flex-col">
+          <header className="sticky top-0 z-30 min-h-[56px] py-2 bg-white/95 backdrop-blur-md border-b border-slate-200/90 px-3 sm:px-6 flex flex-wrap items-center justify-between gap-2 shrink-0 shadow-2xs safe-pt">
+            <div className="flex items-center gap-2.5 min-w-0">
               <div className="flex items-center gap-2 shrink-0">
-                <span className="w-7 h-7 rounded-md bg-emerald-700 text-white flex items-center justify-center">
+                <span className="w-8 h-8 rounded-xl bg-gradient-to-br from-emerald-600 to-teal-700 text-white flex items-center justify-center shadow-xs">
                   <PackageCheck className="w-4 h-4" />
                 </span>
-                <span className="text-sm font-bold text-slate-900 whitespace-nowrap">
+                <span className="text-sm font-bold text-slate-900 truncate max-w-[140px] sm:max-w-none">
                   {storeSettings.storeName} · Restocker
                 </span>
               </div>
 
-              <div className="flex items-center gap-1 bg-slate-100 p-0.5 rounded-md">
+              <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl">
                 <button
                   type="button"
                   onClick={() => setRestockerTab('picking')}
-                  className={`px-2.5 py-1 text-xs font-medium rounded ${
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors ${
                     restockerTab === 'picking'
-                      ? 'bg-white text-slate-900 shadow-xs'
+                      ? 'bg-white text-teal-900 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
@@ -1678,9 +1728,9 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setRestockerTab('inventory')}
-                  className={`px-2.5 py-1 text-xs font-medium rounded ${
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors ${
                     restockerTab === 'inventory'
-                      ? 'bg-white text-slate-900 shadow-xs'
+                      ? 'bg-white text-teal-900 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
@@ -1689,7 +1739,7 @@ export default function App() {
               </div>
             </div>
 
-            <div className="flex items-center gap-3 shrink-0">
+            <div className="flex items-center gap-2.5 shrink-0">
               <div className="hidden sm:flex flex-col text-right leading-tight">
                 <span className="text-xs font-semibold text-slate-900">
                   {staffSession.fullName}
@@ -1701,7 +1751,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={handleStaffLogout}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-xl whitespace-nowrap"
               >
                 <LogOut className="w-3.5 h-3.5" />
                 Keluar
@@ -1709,7 +1759,7 @@ export default function App() {
             </div>
           </header>
 
-          <main className="flex-1 p-4 sm:p-6 max-w-[1360px] w-full mx-auto">
+          <main className="flex-1 p-3 sm:p-5 lg:p-6 max-w-[1360px] w-full mx-auto">
             <Suspense fallback={<ViewLoadingFallback />}>
             {restockerTab === 'picking' ? (
               <WhatsAppView
@@ -1755,46 +1805,22 @@ export default function App() {
       {/* PORTAL 3: PORTAL ADMIN (SIMPLE SIDEBAR + GOOGLE SHEETS/WORKSPACE ONLY) */}
       {/* ===================================================================== */}
       {showAdminPortal && staffSession && (
-        <div className="min-h-screen bg-slate-50 text-slate-900 flex">
-          {/* Simple Desktop Sidebar (240px) */}
-          <aside className="hidden lg:flex lg:flex-col w-60 shrink-0 bg-white border-r border-slate-200">
-            <div className="h-16 px-5 flex items-center justify-between border-b border-slate-200">
-              <div className="flex items-center gap-2">
-                <span className="w-7 h-7 rounded-md bg-slate-900 text-white flex items-center justify-center text-xs font-bold">
-                  {(storeSettings.storeName || 'T').slice(0, 1).toUpperCase()}
-                </span>
-                <div className="min-w-0">
-                  <div className="text-sm font-bold tracking-tight text-slate-900 leading-none truncate max-w-[140px]">
-                    {storeSettings.storeName}
-                  </div>
-                  <div className="text-[11px] text-slate-500 mt-0.5">Panel Admin</div>
-                </div>
-              </div>
+        <div className="min-h-dvh bg-[#f4f7f9] text-slate-900 flex">
+          {/* Tablet Material-Style Navigation Rail (768px - 1023px: Android Tablet & iPad) */}
+          <aside className="hidden md:flex lg:hidden flex-col w-[86px] shrink-0 sticky top-0 h-dvh bg-white border-r border-slate-200/90 shadow-2xs no-print">
+            <div className="h-16 flex items-center justify-center border-b border-slate-200/80 shrink-0">
+              <span
+                title={storeSettings.storeName}
+                className="w-10 h-10 rounded-xl bg-gradient-to-br from-teal-600 to-emerald-600 text-white flex items-center justify-center text-sm font-extrabold shadow-xs"
+              >
+                {(storeSettings.storeName || 'T').slice(0, 1).toUpperCase()}
+              </span>
             </div>
 
-            <div className="p-3.5 border-b border-slate-100">
-              <label
-                htmlFor="admin-branch-select"
-                className="block text-[11px] font-medium text-slate-500 mb-1"
-              >
-                Filter Cabang
-              </label>
-              <select
-                id="admin-branch-select"
-                value={selectedBranchId}
-                onChange={(e) => setSelectedBranchId(e.target.value)}
-                className="w-full px-2.5 py-1.5 text-xs font-medium bg-slate-50 border border-slate-300 rounded-md text-slate-900"
-              >
-                <option value="ALL">Semua Cabang ({branches.length})</option>
-                {branches.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.code} — {b.city}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <nav aria-label="Navigasi Admin" className="flex-1 p-3 space-y-1">
+            <nav
+              aria-label="Navigasi Tablet Admin"
+              className="flex-1 py-2.5 px-1.5 space-y-1 overflow-y-auto no-scrollbar"
+            >
               {ADMIN_NAV_ITEMS.filter(
                 (item) => storeSettings.simpleMode === false || item.id !== 'integrations'
               ).map((item) => {
@@ -1805,9 +1831,103 @@ export default function App() {
                     key={item.id}
                     type="button"
                     onClick={() => setAdminNav(item.id)}
-                    className={`w-full flex items-center gap-2.5 px-3 py-2.5 text-sm font-medium rounded-xl transition-colors whitespace-nowrap ${
+                    title={item.label}
+                    className={`relative w-full flex flex-col items-center justify-center py-2 px-1 rounded-xl text-[10px] font-semibold transition-all ${
                       active
-                        ? 'bg-teal-50 text-teal-900 font-semibold border border-teal-200/70'
+                        ? 'bg-teal-50 text-teal-900 ring-1 ring-teal-200/80'
+                        : 'text-slate-500 hover:bg-slate-50 hover:text-slate-900'
+                    }`}
+                  >
+                    <Icon
+                      className={`w-5 h-5 mb-1 ${active ? 'text-teal-700' : 'text-slate-400'}`}
+                    />
+                    <span className="leading-tight text-center truncate w-full">
+                      {item.shortLabel}
+                    </span>
+                    {item.id === 'whatsapp' && pendingAttentionOrderCount > 0 && (
+                      <span className="absolute top-1 right-2 min-w-[16px] h-4 px-1 text-[9px] font-bold bg-amber-500 text-white rounded-full flex items-center justify-center">
+                        {pendingAttentionOrderCount}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
+
+            <div className="p-2 border-t border-slate-200/80 space-y-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => setAdminPreviewStorefront(true)}
+                title="Lihat Toko User"
+                className="w-full flex flex-col items-center justify-center py-2 rounded-xl text-[10px] font-semibold text-slate-600 hover:bg-slate-100"
+              >
+                <Store className="w-4 h-4 mb-0.5 text-slate-500" />
+                <span>Toko</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleStaffLogout}
+                title="Keluar Admin"
+                className="w-full flex flex-col items-center justify-center py-2 rounded-xl text-[10px] font-semibold text-red-700 hover:bg-red-50"
+              >
+                <LogOut className="w-4 h-4 mb-0.5" />
+                <span>Keluar</span>
+              </button>
+            </div>
+          </aside>
+
+          {/* Desktop Sidebar (256px, sticky full viewport height) */}
+          <aside className="hidden lg:flex lg:flex-col w-64 shrink-0 sticky top-0 h-dvh bg-white border-r border-slate-200/90 shadow-2xs no-print">
+            <div className="h-16 px-5 flex items-center justify-between border-b border-slate-200/80 shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="w-9 h-9 rounded-xl bg-gradient-to-br from-teal-600 to-emerald-600 text-white flex items-center justify-center text-sm font-extrabold shadow-xs shrink-0">
+                  {(storeSettings.storeName || 'T').slice(0, 1).toUpperCase()}
+                </span>
+                <div className="min-w-0">
+                  <div className="text-sm font-extrabold tracking-tight text-slate-900 leading-tight truncate">
+                    {storeSettings.storeName}
+                  </div>
+                  <div className="text-[11px] font-medium text-teal-700 mt-0.5">Panel Admin</div>
+                </div>
+              </div>
+            </div>
+
+            <div className="p-3.5 border-b border-slate-100 shrink-0">
+              <label
+                htmlFor="admin-branch-select"
+                className="block text-[11px] font-semibold text-slate-500 mb-1"
+              >
+                Filter Cabang
+              </label>
+              <select
+                id="admin-branch-select"
+                value={selectedBranchId}
+                onChange={(e) => setSelectedBranchId(e.target.value)}
+                className="w-full px-3 py-2 text-xs font-semibold bg-slate-50 border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-600"
+              >
+                <option value="ALL">Semua Cabang ({branches.length})</option>
+                {branches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.code} — {b.city}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <nav aria-label="Navigasi Admin" className="flex-1 p-3 space-y-1 overflow-y-auto">
+              {ADMIN_NAV_ITEMS.filter(
+                (item) => storeSettings.simpleMode === false || item.id !== 'integrations'
+              ).map((item) => {
+                const Icon = item.icon;
+                const active = adminNav === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setAdminNav(item.id)}
+                    className={`w-full flex items-center gap-2.5 px-3 py-2.5 text-sm font-medium rounded-xl transition-all whitespace-nowrap ${
+                      active
+                        ? 'bg-teal-50 text-teal-950 font-semibold border border-teal-200/80 shadow-2xs'
                         : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900 border border-transparent'
                     }`}
                   >
@@ -1827,11 +1947,11 @@ export default function App() {
               })}
             </nav>
 
-            <div className="p-3 border-t border-slate-200 space-y-1.5">
+            <div className="p-3 border-t border-slate-200/80 space-y-1.5 shrink-0">
               <button
                 type="button"
                 onClick={() => setAdminPreviewStorefront(true)}
-                className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-md"
+                className="w-full flex items-center gap-2 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 rounded-xl"
               >
                 <Store className="w-3.5 h-3.5 text-slate-500" />
                 Lihat Toko User
@@ -1839,7 +1959,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={handleStaffLogout}
-                className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-red-700 hover:bg-red-50 rounded-md"
+                className="w-full flex items-center gap-2 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-50 rounded-xl"
               >
                 <LogOut className="w-3.5 h-3.5" />
                 Keluar Admin
@@ -1847,26 +1967,26 @@ export default function App() {
             </div>
           </aside>
 
-          {/* Mobile Admin Drawer */}
+          {/* Mobile Admin Drawer (Phones < md) */}
           {mobileAdminNavOpen && (
             <div
-              className="fixed inset-0 z-40 lg:hidden flex"
+              className="fixed inset-0 z-40 md:hidden flex"
               role="dialog"
               aria-modal="true"
               aria-label="Menu Navigasi Admin"
             >
               <div
-                className="fixed inset-0 bg-slate-900/40"
+                className="fixed inset-0 bg-slate-900/45 backdrop-blur-[1px]"
                 onClick={() => setMobileAdminNavOpen(false)}
               />
-              <div className="relative w-72 max-w-[85vw] bg-white h-full flex flex-col border-r border-slate-200 z-50">
-                <div className="h-16 px-5 flex items-center justify-between border-b border-slate-200 shrink-0">
+              <div className="relative w-72 max-w-[85vw] bg-white h-dvh flex flex-col border-r border-slate-200 z-50 shadow-2xl">
+                <div className="h-15 px-5 flex items-center justify-between border-b border-slate-200 shrink-0">
                   <span className="text-base font-bold text-slate-900">Menu Admin</span>
                   <button
                     type="button"
                     aria-label="Tutup menu admin"
                     onClick={() => setMobileAdminNavOpen(false)}
-                    className="p-2 text-slate-500 hover:text-slate-900 rounded-lg"
+                    className="p-2 text-slate-500 hover:text-slate-900 rounded-xl"
                   >
                     <X className="w-5 h-5" />
                   </button>
@@ -1874,7 +1994,7 @@ export default function App() {
                 <div className="p-3.5 border-b border-slate-100 shrink-0">
                   <label
                     htmlFor="admin-branch-select-mobile"
-                    className="block text-[11px] font-medium text-slate-500 mb-1"
+                    className="block text-[11px] font-semibold text-slate-500 mb-1"
                   >
                     Filter Cabang
                   </label>
@@ -1882,7 +2002,7 @@ export default function App() {
                     id="admin-branch-select-mobile"
                     value={selectedBranchId}
                     onChange={(e) => setSelectedBranchId(e.target.value)}
-                    className="w-full px-2.5 py-2 text-xs font-medium bg-slate-50 border border-slate-300 rounded-md text-slate-900"
+                    className="w-full px-3 py-2.5 text-xs font-semibold bg-slate-50 border border-slate-300 rounded-xl text-slate-900"
                   >
                     <option value="ALL">Semua Cabang ({branches.length})</option>
                     {branches.map((b) => (
@@ -1906,11 +2026,11 @@ export default function App() {
                           setAdminNav(item.id);
                           setMobileAdminNavOpen(false);
                         }}
-                        className={`w-full flex items-center gap-2.5 px-3 py-2.5 text-sm font-medium rounded-xl ${
+                        className={`w-full flex items-center gap-2.5 px-3 py-3 text-sm font-medium rounded-xl ${
                           active ? 'bg-teal-50 text-teal-900 font-semibold' : 'text-slate-600 hover:bg-slate-50'
                         }`}
                       >
-                        <Icon className="w-4 h-4 shrink-0" />
+                        <Icon className="w-4.5 h-4.5 shrink-0" />
                         <span className="flex-1 text-left">{item.label}</span>
                         {item.id === 'whatsapp' && pendingAttentionOrderCount > 0 && (
                           <span className="px-1.5 py-0.5 text-[10px] font-bold font-mono bg-amber-500 text-white rounded-full">
@@ -1921,24 +2041,24 @@ export default function App() {
                     );
                   })}
                 </nav>
-                <div className="p-3 border-t border-slate-200 space-y-1.5">
+                <div className="p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] border-t border-slate-200 space-y-1.5 shrink-0">
                   <button
                     type="button"
                     onClick={() => {
                       setMobileAdminNavOpen(false);
                       setAdminPreviewStorefront(true);
                     }}
-                    className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 rounded-md"
+                    className="w-full flex items-center gap-2 px-3 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 rounded-xl"
                   >
-                    <Store className="w-3.5 h-3.5" />
+                    <Store className="w-4 h-4" />
                     Lihat Toko User
                   </button>
                   <button
                     type="button"
                     onClick={handleStaffLogout}
-                    className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-red-700 hover:bg-red-50 rounded-md"
+                    className="w-full flex items-center gap-2 px-3 py-2.5 text-xs font-semibold text-red-700 hover:bg-red-50 rounded-xl"
                   >
-                    <LogOut className="w-3.5 h-3.5" />
+                    <LogOut className="w-4 h-4" />
                     Keluar Admin
                   </button>
                 </div>
@@ -1948,30 +2068,48 @@ export default function App() {
 
           {/* Admin Main Viewport */}
           <div className="flex-1 flex flex-col min-w-0">
-            <header className="h-16 bg-white border-b border-slate-200 px-4 lg:px-8 flex items-center justify-between gap-4 shrink-0">
-              <div className="flex items-center gap-3 min-w-0">
+            <header className="sticky top-0 z-20 min-h-[56px] sm:h-16 bg-white/92 backdrop-blur-md border-b border-slate-200/90 px-3 sm:px-5 lg:px-8 flex items-center justify-between gap-2 sm:gap-4 shrink-0 shadow-2xs safe-pt">
+              <div className="flex items-center gap-2 sm:gap-3 min-w-0">
                 <button
                   type="button"
                   aria-label="Buka menu admin"
                   onClick={() => setMobileAdminNavOpen(true)}
-                  className="lg:hidden p-2 -ml-1 text-slate-600 hover:text-slate-900 rounded-md"
+                  className="md:hidden p-2 -ml-1 text-slate-600 hover:text-slate-900 rounded-xl"
                 >
                   <Menu className="w-5 h-5" />
                 </button>
                 <div className="text-sm text-slate-500 truncate">
-                  <span className="font-semibold text-slate-900">Admin</span>
-                  <span className="mx-2 text-slate-300">/</span>
-                  <span>{currentAdminMeta.breadcrumb}</span>
+                  <span className="font-bold text-slate-900 hidden sm:inline">Admin</span>
+                  <span className="mx-2 text-slate-300 hidden sm:inline">/</span>
+                  <span className="font-semibold text-slate-900 sm:font-medium sm:text-slate-600">
+                    {currentAdminMeta.breadcrumb}
+                  </span>
                 </div>
               </div>
 
-              <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+              <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+                {/* Quick Branch Switcher visible on Tablet & Android Phone without opening drawer */}
+                {branches.length > 1 && (
+                  <select
+                    aria-label="Pilih cabang aktif"
+                    value={selectedBranchId}
+                    onChange={(e) => setSelectedBranchId(e.target.value)}
+                    className="lg:hidden px-2 py-1.5 min-h-[36px] text-xs font-semibold bg-slate-50 border border-slate-300 rounded-xl text-slate-800 max-w-[120px] sm:max-w-[165px]"
+                  >
+                    <option value="ALL">Semua ({branches.length})</option>
+                    {branches.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.code} — {b.city}
+                      </option>
+                    ))}
+                  </select>
+                )}
                 <button
                   type="button"
                   onClick={() => void refreshBootstrap()}
                   disabled={syncingData}
                   title="Muat ulang data terbaru dari server"
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-600 bg-slate-50 border border-slate-200 hover:bg-slate-100 rounded-md whitespace-nowrap disabled:opacity-60"
+                  className="inline-flex items-center justify-center gap-1.5 min-h-[36px] min-w-[36px] px-2.5 py-1.5 text-xs font-semibold text-slate-600 bg-slate-50 border border-slate-200 hover:bg-slate-100 rounded-xl whitespace-nowrap disabled:opacity-60"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${syncingData ? 'animate-spin' : ''}`} />
                   <span className="hidden md:inline">{syncingData ? 'Menyegarkan...' : 'Segarkan'}</span>
@@ -1987,10 +2125,10 @@ export default function App() {
                 <button
                   type="button"
                   onClick={handleStaffLogout}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 min-h-[36px] px-2.5 sm:px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-xl whitespace-nowrap"
                 >
                   <LogOut className="w-3.5 h-3.5" />
-                  Keluar
+                  <span className="hidden sm:inline">Keluar</span>
                 </button>
               </div>
             </header>
@@ -2027,7 +2165,7 @@ export default function App() {
               </div>
             )}
 
-            <main className="flex-1 p-4 pb-24 lg:p-8 max-w-[1360px] w-full mx-auto">
+            <main className="flex-1 p-3.5 pb-24 md:p-5 md:pb-8 lg:p-8 max-w-[1360px] w-full mx-auto">
               <Suspense fallback={<ViewLoadingFallback />}>
               {adminNav === 'analytics' && (
                 <AnalyticsView
@@ -2164,10 +2302,10 @@ export default function App() {
               </Suspense>
             </main>
 
-            {/* Mobile Native-Style Bottom Navigation Bar for UMKM Admin on Phone */}
+            {/* Mobile Native-Style Bottom Navigation Bar for UMKM Admin on Android Phone (< md) */}
             <nav
               aria-label="Navigasi cepat mobile admin"
-              className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 px-2 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] grid grid-cols-5 gap-1 shadow-lg no-print"
+              className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200/90 px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] grid grid-cols-5 gap-1 shadow-[0_-4px_20px_rgba(15,23,42,0.06)] no-print"
             >
               {(
                 [
@@ -2184,11 +2322,11 @@ export default function App() {
                     key={tab.id}
                     type="button"
                     onClick={() => setAdminNav(tab.id)}
-                    className={`relative flex flex-col items-center justify-center py-1 rounded-xl text-[11px] font-semibold transition-colors ${
-                      active ? 'text-teal-700 bg-teal-50' : 'text-slate-500 hover:text-slate-900'
+                    className={`relative flex flex-col items-center justify-center py-1.5 rounded-xl text-[11px] font-semibold transition-colors ${
+                      active ? 'text-teal-800 bg-teal-50' : 'text-slate-500 hover:text-slate-900'
                     }`}
                   >
-                    <Icon className="w-4 h-4 mb-0.5" />
+                    <Icon className="w-4.5 h-4.5 mb-0.5" />
                     <span>{tab.label}</span>
                     {tab.id === 'whatsapp' && pendingAttentionOrderCount > 0 && (
                       <span className="absolute top-0.5 right-2 min-w-[16px] h-4 px-1 text-[9px] font-bold bg-amber-500 text-white rounded-full flex items-center justify-center">
@@ -2201,16 +2339,16 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setMobileAdminNavOpen(true)}
-                className={`flex flex-col items-center justify-center py-1 rounded-xl text-[11px] font-semibold transition-colors ${
+                className={`flex flex-col items-center justify-center py-1.5 rounded-xl text-[11px] font-semibold transition-colors ${
                   adminNav === 'accounting' ||
                   adminNav === 'settings' ||
                   adminNav === 'integrations' ||
                   adminNav === 'promo'
-                    ? 'text-teal-700 bg-teal-50'
+                    ? 'text-teal-800 bg-teal-50'
                     : 'text-slate-500 hover:text-slate-900'
                 }`}
               >
-                <Menu className="w-4 h-4 mb-0.5" />
+                <Menu className="w-4.5 h-4.5 mb-0.5" />
                 <span>Lainnya</span>
               </button>
             </nav>
