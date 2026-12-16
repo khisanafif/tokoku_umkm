@@ -50,6 +50,7 @@ import {
 import type { BulkImportProductRow, ProductFormPayload } from './components/InventoryView';
 import type { ManualOrderCreatePayload } from './components/WhatsAppView';
 import type { ResetDemoStorePayload } from './components/StoreSettingsView';
+import type { ResellerOrderSubmitPayload } from './components/ResellerPortalView';
 import { normalizeWaPhone } from './lib/imageUpload';
 import { StaffLoginModal, type ActiveStaffSession } from './components/StaffLoginModal';
 import {
@@ -82,6 +83,9 @@ const IntegrationsSchemaView = lazy(() =>
 );
 const StoreSettingsView = lazy(() =>
   import('./components/StoreSettingsView').then((m) => ({ default: m.StoreSettingsView }))
+);
+const ResellerPortalView = lazy(() =>
+  import('./components/ResellerPortalView').then((m) => ({ default: m.ResellerPortalView }))
 );
 const PromoCustomersView = lazy(() =>
   import('./components/PromoCustomersView').then((m) => ({ default: m.PromoCustomersView }))
@@ -212,7 +216,8 @@ export default function App() {
   );
   const [adminPreviewStorefront, setAdminPreviewStorefront] = useState(false);
   const [adminNav, setAdminNav] = useState<AdminNavSection>('analytics');
-  const [restockerTab, setRestockerTab] = useState<'picking' | 'inventory'>('picking');
+  const [restockerTab, setRestockerTab] = useState<'inventory' | 'picking'>('inventory');
+  const [resellerTab, setResellerTab] = useState<'catalog' | 'orders' | 'chat'>('catalog');
   const [mobileAdminNavOpen, setMobileAdminNavOpen] = useState(false);
 
   // Customer Storefront UI State
@@ -229,6 +234,8 @@ export default function App() {
   const [accessToken, setAccessToken] = useState<string | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const lastSyncedAtRef = useRef<number>(0);
+  const lastCacheJsonRef = useRef<string>('');
 
   const activeCustomer: CustomerProfile | null = user?.email
     ? {
@@ -326,7 +333,9 @@ export default function App() {
           };
           setStaffSession(restored);
           if (
-            (restored.role === 'KASIR' || restored.role === 'RESTOCKER') &&
+            (restored.role === 'KASIR' ||
+              restored.role === 'RESTOCKER' ||
+              restored.role === 'RESELLER') &&
             restored.branchId !== 'ALL'
           ) {
             setSelectedBranchId(restored.branchId);
@@ -366,6 +375,7 @@ export default function App() {
           return;
         }
         const data = await res.json();
+        lastSyncedAtRef.current = Date.now();
         setSyncWarning(null);
         if (data.storeSettings) setStoreSettings(data.storeSettings);
         if (Array.isArray(data.branches)) setBranches(data.branches);
@@ -416,15 +426,16 @@ export default function App() {
                   fifoBatches: [],
                 }))
               : [];
-            window.localStorage.setItem(
-              BOOTSTRAP_CACHE_KEY,
-              JSON.stringify({
-                storeSettings: data.storeSettings,
-                branches: Array.isArray(data.branches) ? data.branches : [],
-                variants: sanitizedVariants,
-                stocks: sanitizedStocks,
-              })
-            );
+            const nextCacheJson = JSON.stringify({
+              storeSettings: data.storeSettings,
+              branches: Array.isArray(data.branches) ? data.branches : [],
+              variants: sanitizedVariants,
+              stocks: sanitizedStocks,
+            });
+            if (nextCacheJson !== lastCacheJsonRef.current) {
+              window.localStorage.setItem(BOOTSTRAP_CACHE_KEY, nextCacheJson);
+              lastCacheJsonRef.current = nextCacheJson;
+            }
           } catch {
             // ignore storage quota
           }
@@ -443,15 +454,23 @@ export default function App() {
     void refreshBootstrap();
   }, [staffRestoreDone, refreshBootstrap]);
 
-  // Smart background refresh every 45s in Staff portals when browser tab is visible
+  // Battery-friendly event-driven sync: NO continuous 45s polling timer waking Android radio/CPU.
+  // Refreshes automatically when returning to the app or reconnecting if >= 90s elapsed since last sync.
   useEffect(() => {
     if (!staffSession?.token || typeof window === 'undefined') return;
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible' && navigator.onLine) {
+    const MIN_STALE_MS = 90_000;
+    const syncIfStale = () => {
+      if (document.visibilityState !== 'visible' || !navigator.onLine) return;
+      if (Date.now() - lastSyncedAtRef.current >= MIN_STALE_MS) {
         void refreshBootstrap();
       }
-    }, 45_000);
-    return () => window.clearInterval(timer);
+    };
+    document.addEventListener('visibilitychange', syncIfStale);
+    window.addEventListener('online', syncIfStale);
+    return () => {
+      document.removeEventListener('visibilitychange', syncIfStale);
+      window.removeEventListener('online', syncIfStale);
+    };
   }, [staffSession?.token, refreshBootstrap]);
 
   useEffect(() => {
@@ -1226,7 +1245,7 @@ export default function App() {
 
   const handleSendInquiryMessage = async (
     inquiryId: string,
-    senderType: 'ADMIN_KASIR' | 'RESTOCKER',
+    senderType: 'ADMIN_KASIR' | 'RESTOCKER' | 'RESELLER',
     body: string
   ): Promise<void> => {
     const res = await fetch(apiUrl(`/api/inquiries/${encodeURIComponent(inquiryId)}/messages`), {
@@ -1241,6 +1260,23 @@ export default function App() {
       throw new Error(message);
     }
     await refreshBootstrap();
+  };
+
+  const handleCreateResellerOrder = async (
+    payload: ResellerOrderSubmitPayload
+  ): Promise<OrderItemRecord> => {
+    assertStaffToken();
+    const res = await fetch(apiUrl('/api/orders/reseller'), {
+      method: 'POST',
+      headers: staffHeaders(),
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || 'Gagal membuat pesanan reseller.');
+    }
+    await refreshBootstrap();
+    return data.order as OrderItemRecord;
   };
 
   const handleUpdateInquiryStatus = async (
@@ -1309,7 +1345,10 @@ export default function App() {
     setAdminPreviewStorefront(false);
     setAuthError(null);
     setAdminNav('analytics');
-    if ((session.role === 'KASIR' || session.role === 'RESTOCKER') && session.branchId !== 'ALL') {
+    if (
+      (session.role === 'KASIR' || session.role === 'RESTOCKER' || session.role === 'RESELLER') &&
+      session.branchId !== 'ALL'
+    ) {
       setSelectedBranchId(session.branchId);
     } else {
       setSelectedBranchId('ALL');
@@ -1327,6 +1366,7 @@ export default function App() {
   const showCustomerStorefront = (!staffSession && !isStaffRoute) || adminPreviewStorefront;
   const showKasirPortal = staffSession?.role === 'KASIR' && !adminPreviewStorefront;
   const showRestockerPortal = staffSession?.role === 'RESTOCKER' && !adminPreviewStorefront;
+  const showResellerPortal = staffSession?.role === 'RESELLER' && !adminPreviewStorefront;
   const showAdminPortal = staffSession?.role === 'ADMIN' && !adminPreviewStorefront;
 
   const currentAdminMeta =
@@ -1340,7 +1380,7 @@ export default function App() {
       {showCustomerStorefront && (
         <div className="min-h-dvh bg-[#f4f7f9] text-slate-900 flex flex-col">
           {/* Clean Modern E-Commerce Header */}
-          <header className="sticky top-0 z-30 bg-white/92 backdrop-blur-md border-b border-slate-200/80 shadow-2xs safe-pt">
+          <header className="sticky top-0 z-30 bg-white border-b border-slate-200/90 shadow-2xs safe-pt">
             <div className="max-w-7xl mx-auto h-14 sm:h-16 px-3 sm:px-6 lg:px-8 flex items-center justify-between gap-2 sm:gap-4">
               {/* Left: Brand */}
               <button
@@ -1537,7 +1577,7 @@ export default function App() {
           {/* Native Android Bottom Navigation Bar for Storefront Customers (< md) */}
           <nav
             aria-label="Navigasi cepat pelanggan"
-            className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200/90 px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] grid grid-cols-4 gap-1 shadow-[0_-4px_20px_rgba(15,23,42,0.06)] no-print"
+            className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-slate-200/90 px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] grid grid-cols-4 gap-1 shadow-[0_-4px_20px_rgba(15,23,42,0.06)] no-print"
           >
             <button
               type="button"
@@ -1601,7 +1641,7 @@ export default function App() {
       {/* ===================================================================== */}
       {showKasirPortal && staffSession && (
         <div className="min-h-dvh bg-[#f4f7f9] text-slate-900 flex flex-col">
-          <header className="sticky top-0 z-30 min-h-[56px] py-2 bg-white/95 backdrop-blur-md border-b border-slate-200/90 px-3 sm:px-6 flex flex-wrap items-center justify-between gap-2 shrink-0 shadow-2xs safe-pt">
+          <header className="sticky top-0 z-30 min-h-[56px] py-2 bg-white border-b border-slate-200/90 px-3 sm:px-6 flex flex-wrap items-center justify-between gap-2 shrink-0 shadow-2xs safe-pt">
             <div className="flex items-center gap-2.5 min-w-0">
               <div className="flex items-center gap-2 shrink-0">
                 <span className="w-8 h-8 rounded-xl bg-gradient-to-br from-teal-600 to-emerald-600 text-white flex items-center justify-center shadow-xs">
@@ -1698,33 +1738,22 @@ export default function App() {
       )}
 
       {/* ===================================================================== */}
-      {/* PORTAL 2B: PORTAL RESTOCKER (FOKUS PICKING LIST, STOK & CHAT CABANG)  */}
+      {/* PORTAL 2B: PORTAL RESTOCKER (PETUGAS TAMBAH & KELOLA STOK CABANG)     */}
       {/* ===================================================================== */}
       {showRestockerPortal && staffSession && (
         <div className="min-h-dvh bg-[#f4f7f9] text-slate-900 flex flex-col">
-          <header className="sticky top-0 z-30 min-h-[56px] py-2 bg-white/95 backdrop-blur-md border-b border-slate-200/90 px-3 sm:px-6 flex flex-wrap items-center justify-between gap-2 shrink-0 shadow-2xs safe-pt">
+          <header className="sticky top-0 z-30 min-h-[56px] py-2 bg-white border-b border-slate-200/90 px-3 sm:px-6 flex flex-wrap items-center justify-between gap-2 shrink-0 shadow-2xs safe-pt">
             <div className="flex items-center gap-2.5 min-w-0">
               <div className="flex items-center gap-2 shrink-0">
-                <span className="w-8 h-8 rounded-xl bg-gradient-to-br from-emerald-600 to-teal-700 text-white flex items-center justify-center shadow-xs">
+                <span className="w-8 h-8 rounded-xl bg-gradient-to-br from-amber-600 to-teal-700 text-white flex items-center justify-center shadow-xs">
                   <PackageCheck className="w-4 h-4" />
                 </span>
-                <span className="text-sm font-bold text-slate-900 truncate max-w-[140px] sm:max-w-none">
-                  {storeSettings.storeName} · Restocker
+                <span className="text-sm font-bold text-slate-900 truncate max-w-[160px] sm:max-w-none">
+                  {storeSettings.storeName} · Petugas Stok
                 </span>
               </div>
 
               <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl">
-                <button
-                  type="button"
-                  onClick={() => setRestockerTab('picking')}
-                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors ${
-                    restockerTab === 'picking'
-                      ? 'bg-white text-teal-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  Picking &amp; WA
-                </button>
                 <button
                   type="button"
                   onClick={() => setRestockerTab('inventory')}
@@ -1734,7 +1763,18 @@ export default function App() {
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  Stok Cabang
+                  Tambah &amp; Kelola Stok
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRestockerTab('picking')}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors ${
+                    restockerTab === 'picking'
+                      ? 'bg-white text-teal-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Picking &amp; Chat
                 </button>
               </div>
             </div>
@@ -1744,8 +1784,8 @@ export default function App() {
                 <span className="text-xs font-semibold text-slate-900">
                   {staffSession.fullName}
                 </span>
-                <span className="text-[11px] font-mono text-slate-500">
-                  @{staffSession.username} · RESTOCKER
+                <span className="text-[11px] font-mono text-amber-800">
+                  @{staffSession.username} · RESTOCKER (STOK)
                 </span>
               </div>
               <button
@@ -1761,7 +1801,27 @@ export default function App() {
 
           <main className="flex-1 p-3 sm:p-5 lg:p-6 max-w-[1360px] w-full mx-auto">
             <Suspense fallback={<ViewLoadingFallback />}>
-            {restockerTab === 'picking' ? (
+            {restockerTab === 'inventory' ? (
+              <InventoryView
+                branches={branches}
+                selectedBranchId={
+                  staffSession.branchId === 'ALL' ? selectedBranchId : staffSession.branchId
+                }
+                storeName={storeSettings.storeName}
+                storeWhatsapp={storeSettings.storeWhatsapp}
+                variants={variants}
+                stocks={stocks}
+                movements={movements}
+                canManageCatalog={false}
+                canManageStock={true}
+                canViewCost={false}
+                canTransferStock={false}
+                onAddBranch={handleAddBranch}
+                onUpdateStockMeta={handleUpdateStockMeta}
+                onAdjustStock={handleAdjustStock}
+                onTransferStock={handleTransferStock}
+              />
+            ) : (
               <WhatsAppView
                 staffToken={staffSession.token}
                 selectedBranchId={
@@ -1780,22 +1840,103 @@ export default function App() {
                 onSendInquiryMessage={handleSendInquiryMessage}
                 onUpdateInquiryStatus={handleUpdateInquiryStatus}
               />
-            ) : (
-              <InventoryView
+            )}
+            </Suspense>
+          </main>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* PORTAL 2C: PORTAL RESELLER (PENJUAL / MITRA DROPSHIP HARGA KHUSUS)    */}
+      {/* ===================================================================== */}
+      {showResellerPortal && staffSession && (
+        <div className="min-h-dvh bg-[#f4f7f9] text-slate-900 flex flex-col">
+          <header className="sticky top-0 z-30 min-h-[56px] py-2 bg-white border-b border-slate-200/90 px-3 sm:px-6 flex flex-wrap items-center justify-between gap-2 shrink-0 shadow-2xs safe-pt">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="w-8 h-8 rounded-xl bg-gradient-to-br from-indigo-600 to-teal-600 text-white flex items-center justify-center shadow-xs">
+                  <ShoppingBag className="w-4 h-4" />
+                </span>
+                <span className="text-sm font-bold text-slate-900 truncate max-w-[160px] sm:max-w-none">
+                  {storeSettings.storeName} · Reseller
+                </span>
+              </div>
+
+              <div className="hidden md:flex items-center gap-1 bg-slate-100 p-1 rounded-xl">
+                <button
+                  type="button"
+                  onClick={() => setResellerTab('catalog')}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors ${
+                    resellerTab === 'catalog'
+                      ? 'bg-white text-indigo-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Katalog &amp; Order
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setResellerTab('orders')}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors ${
+                    resellerTab === 'orders'
+                      ? 'bg-white text-indigo-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Pesanan Saya ({orders.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setResellerTab('chat')}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors ${
+                    resellerTab === 'chat'
+                      ? 'bg-white text-indigo-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Tanya Stok
+                </button>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2.5 shrink-0">
+              <div className="hidden sm:flex flex-col text-right leading-tight">
+                <span className="text-xs font-semibold text-slate-900">
+                  {staffSession.fullName}
+                </span>
+                <span className="text-[11px] font-mono text-indigo-700">
+                  @{staffSession.username} · RESELLER (PENJUAL)
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={handleStaffLogout}
+                className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-xl whitespace-nowrap"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                Keluar
+              </button>
+            </div>
+          </header>
+
+          <main className="flex-1 p-3 sm:p-5 lg:p-6 max-w-[1360px] w-full mx-auto">
+            <Suspense fallback={<ViewLoadingFallback />}>
+              <ResellerPortalView
+                session={staffSession}
+                storeSettings={storeSettings}
                 branches={branches}
-                selectedBranchId={
-                  staffSession.branchId === 'ALL' ? selectedBranchId : staffSession.branchId
-                }
                 variants={variants}
                 stocks={stocks}
-                movements={movements}
-                canManageCatalog={false}
-                canManageStock={false}
-                onAddBranch={handleAddBranch}
-                onAdjustStock={handleAdjustStock}
-                onTransferStock={handleTransferStock}
+                orders={orders}
+                inquiries={inquiries}
+                vouchers={vouchers}
+                activeTab={resellerTab}
+                onChangeTab={setResellerTab}
+                onCreateResellerOrder={handleCreateResellerOrder}
+                onCreateInquiry={handleCreateInquiry}
+                onSendInquiryMessage={handleSendInquiryMessage}
+                onUpdateInquiryStatus={handleUpdateInquiryStatus}
               />
-            )}
             </Suspense>
           </main>
         </div>
@@ -1976,7 +2117,7 @@ export default function App() {
               aria-label="Menu Navigasi Admin"
             >
               <div
-                className="fixed inset-0 bg-slate-900/45 backdrop-blur-[1px]"
+                className="fixed inset-0 bg-slate-900/50"
                 onClick={() => setMobileAdminNavOpen(false)}
               />
               <div className="relative w-72 max-w-[85vw] bg-white h-dvh flex flex-col border-r border-slate-200 z-50 shadow-2xl">
@@ -2068,7 +2209,7 @@ export default function App() {
 
           {/* Admin Main Viewport */}
           <div className="flex-1 flex flex-col min-w-0">
-            <header className="sticky top-0 z-20 min-h-[56px] sm:h-16 bg-white/92 backdrop-blur-md border-b border-slate-200/90 px-3 sm:px-5 lg:px-8 flex items-center justify-between gap-2 sm:gap-4 shrink-0 shadow-2xs safe-pt">
+            <header className="sticky top-0 z-20 min-h-[56px] sm:h-16 bg-white border-b border-slate-200/90 px-3 sm:px-5 lg:px-8 flex items-center justify-between gap-2 sm:gap-4 shrink-0 shadow-2xs safe-pt">
               <div className="flex items-center gap-2 sm:gap-3 min-w-0">
                 <button
                   type="button"
@@ -2305,7 +2446,7 @@ export default function App() {
             {/* Mobile Native-Style Bottom Navigation Bar for UMKM Admin on Android Phone (< md) */}
             <nav
               aria-label="Navigasi cepat mobile admin"
-              className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200/90 px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] grid grid-cols-5 gap-1 shadow-[0_-4px_20px_rgba(15,23,42,0.06)] no-print"
+              className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-slate-200/90 px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] grid grid-cols-5 gap-1 shadow-[0_-4px_20px_rgba(15,23,42,0.06)] no-print"
             >
               {(
                 [

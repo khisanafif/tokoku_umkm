@@ -265,6 +265,7 @@ function actorFromSession(session?: StaffSessionInfo): { name: string; role: Use
     ADMIN: UserRole.ADMIN,
     KASIR: UserRole.KASIR,
     RESTOCKER: UserRole.RESTOCKER,
+    RESELLER: UserRole.RESELLER,
   };
   return { name: session.fullName, role: roleMap[session.role] };
 }
@@ -306,6 +307,23 @@ function sanitizeOrderForCustomer(o: OrderItemRecord): OrderItemRecord {
       lineCogs: '0.00',
     })),
   };
+}
+
+function sanitizeMovementForNonAdmin(m: StockMovementItem): StockMovementItem {
+  return {
+    ...m,
+    unitCost: '0.00',
+  };
+}
+
+function isOwnedByReseller(
+  session: StaffSessionInfo,
+  ownerAccountId?: string,
+  ownerUsername?: string
+): boolean {
+  if (ownerAccountId && ownerAccountId === session.accountId) return true;
+  if (ownerUsername && ownerUsername.toLowerCase() === session.username.toLowerCase()) return true;
+  return false;
 }
 
 export class BusinessService {
@@ -396,7 +414,10 @@ export class BusinessService {
           : snap.orders
         ).map(sanitizeOrderForCustomer),
         shifts: [],
-        movements: [],
+        movements: (branchScope
+          ? snap.movements.filter((m) => m.branchId === branchScope)
+          : snap.movements
+        ).map(sanitizeMovementForNonAdmin),
         journals: [],
         templates: snap.templates,
         inquiries: branchScope
@@ -404,6 +425,35 @@ export class BusinessService {
           : snap.inquiries,
         auditLogs: [],
         vouchers: [],
+        customers: [],
+      };
+    }
+
+    if (session.role === 'RESELLER') {
+      const branchScope = session.branchId && session.branchId !== 'ALL' ? session.branchId : null;
+      return {
+        role: 'RESELLER',
+        storeSettings: snap.storeSettings,
+        branches: snap.branches.filter((b) => b.isActive),
+        variants: snap.variants
+          .filter((v) => v.isActive !== false)
+          .map(sanitizeVariantForNonAdmin),
+        stocks: (branchScope
+          ? snap.stocks.filter((s) => s.branchId === branchScope)
+          : snap.stocks
+        ).map(sanitizeStockForNonAdmin),
+        orders: snap.orders
+          .filter((o) => isOwnedByReseller(session, o.resellerAccountId, o.resellerUsername))
+          .map(sanitizeOrderForCustomer),
+        shifts: [],
+        movements: [],
+        journals: [],
+        templates: [],
+        inquiries: snap.inquiries.filter((inq) =>
+          isOwnedByReseller(session, inq.createdByAccountId, inq.createdByUsername)
+        ),
+        auditLogs: [],
+        vouchers: snap.vouchers.filter((v) => v.isActive),
         customers: [],
       };
     }
@@ -1123,11 +1173,23 @@ export class BusinessService {
         input.customerEmail
       );
 
+      const isResellerOrder = staffSession?.role === 'RESELLER';
+      const isInternalStaffOrder = Boolean(staffSession && !isResellerOrder);
+
       for (const reqItem of input.items) {
         const variant = draft.variants.find((v) => v.id === reqItem.variantId)!;
         const aggQty = aggregatedQtyByVariant.get(variant.id) ?? reqItem.qty;
         let effectiveTier = reqItem.tierType;
-        if (!staffSession) {
+        if (isResellerOrder) {
+          // Reseller mitra resmi selalu mendapat Harga Reseller/Grosir (jika aktif), fallback ke Member/Eceran
+          if (draft.storeSettings.enabledPriceTiers.WHOLESALE) {
+            effectiveTier = PriceTierType.WHOLESALE;
+          } else if (draft.storeSettings.enabledPriceTiers.MEMBER) {
+            effectiveTier = PriceTierType.MEMBER;
+          } else {
+            effectiveTier = PriceTierType.RETAIL;
+          }
+        } else if (!staffSession) {
           if (matchedCustomer && matchedCustomer.tier !== PriceTierType.RETAIL) {
             effectiveTier = matchedCustomer.tier;
           } else if (effectiveTier === PriceTierType.MEMBER) {
@@ -1215,7 +1277,7 @@ export class BusinessService {
       const totalCogs = decSum(lineItems.map((l) => l.lineCogs));
 
       const manualDiscount: DecimalStr =
-        staffSession && input.discountTotal ? decAdd(input.discountTotal, '0.00') : '0.00';
+        isInternalStaffOrder && input.discountTotal ? decAdd(input.discountTotal, '0.00') : '0.00';
       if (decCompare(manualDiscount, '0.00') < 0 || decCompare(manualDiscount, itemsSubtotal) > 0) {
         throw new Error('Nominal diskon tidak valid.');
       }
@@ -1250,7 +1312,7 @@ export class BusinessService {
         input.deliveryMethod,
         input.distanceKm ?? 0,
         draft.storeSettings,
-        staffSession && (input.manualShippingCost !== undefined || input.shippingNote)
+        isInternalStaffOrder && (input.manualShippingCost !== undefined || input.shippingNote)
           ? { cost: input.manualShippingCost, shippingNote: input.shippingNote }
           : input.shippingNote
             ? { shippingNote: input.shippingNote }
@@ -1263,8 +1325,9 @@ export class BusinessService {
       const isPurePreOrder = hasPreorder && !hasReady;
       const orderType = isPurePreOrder ? OrderType.PRE_ORDER : OrderType.READY_STOCK;
 
-      const requireManualPaymentVerification =
-        staffSession && input.markPaidImmediately !== undefined
+      const requireManualPaymentVerification = isResellerOrder
+        ? true
+        : isInternalStaffOrder && input.markPaidImmediately !== undefined
           ? !input.markPaidImmediately
           : draft.storeSettings.onlinePaymentVerification === 'MANUAL_PENDING';
 
@@ -1352,13 +1415,28 @@ export class BusinessService {
             ]
           : [];
 
+      const resellerPrefix =
+        isResellerOrder && staffSession
+          ? `[Reseller: ${staffSession.fullName} (@${staffSession.username})]`
+          : '';
+      const rawBuyerNote = input.buyerNote?.trim() || '';
+      const combinedBuyerNote = resellerPrefix
+        ? rawBuyerNote
+          ? `${resellerPrefix} ${rawBuyerNote}`
+          : resellerPrefix
+        : rawBuyerNote;
+
       const order: OrderItemRecord = {
         id: `ord-${uniqueSuffix()}`,
         orderCode,
         idempotencyKey: input.idempotencyKey,
         branchId: branch.id,
         branchName: branch.name,
-        channel: staffSession && input.channel ? input.channel : SalesChannel.ONLINE,
+        channel: isResellerOrder
+          ? SalesChannel.WHATSAPP
+          : staffSession && input.channel
+            ? input.channel
+            : SalesChannel.ONLINE,
         orderType,
         status,
         preorderPaymentOption: effectivePoOption,
@@ -1369,7 +1447,7 @@ export class BusinessService {
           input.deliveryMethod === 'PICKUP'
             ? `Ambil di ${branch.name}`
             : input.shippingAddress.trim(),
-        buyerNote: input.buyerNote?.trim() || '',
+        buyerNote: combinedBuyerNote,
         deliveryMethod: shipping.deliveryMethod,
         distanceKm: shipping.distanceKm,
         shippingNote: shipping.shippingNote,
@@ -1386,6 +1464,9 @@ export class BusinessService {
         totalCogs,
         items: lineItems,
         payments,
+        resellerAccountId: isResellerOrder && staffSession ? staffSession.accountId : undefined,
+        resellerUsername: isResellerOrder && staffSession ? staffSession.username : undefined,
+        resellerName: isResellerOrder && staffSession ? staffSession.fullName : undefined,
         createdAt: nowIso,
       };
 
@@ -2032,6 +2113,7 @@ export class BusinessService {
       const branch = draft.branches.find((b) => b.id === input.branchId);
       const variant = draft.variants.find((v) => v.id === input.variantId);
       if (!branch || !variant) throw new Error('Cabang atau varian produk tidak ditemukan.');
+      assertBranchAccess(session, branch.id);
 
       let stock = draft.stocks.find(
         (s) => s.branchId === branch.id && s.variantId === variant.id
@@ -2053,8 +2135,11 @@ export class BusinessService {
         draft.stocks.push(stock);
       }
 
+      // Hanya Admin yang dapat memasukkan HPP kustom; Restocker otomatis mengikuti HPP sistem
       const hasExplicitUnitCost =
-        Boolean(input.unitCost) && decCompare(decAdd(input.unitCost!, '0.00'), '0.00') > 0;
+        session.role === 'ADMIN' &&
+        Boolean(input.unitCost) &&
+        decCompare(decAdd(input.unitCost!, '0.00'), '0.00') > 0;
       const fallbackCost =
         decCompare(decAdd(stock.weightedAvgCost || '0.00', '0.00'), '0.00') > 0
           ? decAdd(stock.weightedAvgCost, '0.00')
@@ -2456,6 +2541,7 @@ export class BusinessService {
       const branch = draft.branches.find((b) => b.id === input.branchId);
       const variant = draft.variants.find((v) => v.id === input.variantId);
       if (!branch || !variant) throw new Error('Cabang atau varian produk tidak ditemukan.');
+      assertBranchAccess(session, branch.id);
 
       let stock = draft.stocks.find(
         (s) => s.branchId === branch.id && s.variantId === variant.id
@@ -3476,7 +3562,7 @@ export class BusinessService {
       productName: string;
       buyerName: string;
       initialMessage: string;
-      senderType?: 'ADMIN_KASIR' | 'BUYER' | 'RESTOCKER';
+      senderType?: 'ADMIN_KASIR' | 'BUYER' | 'RESTOCKER' | 'RESELLER';
     },
     session?: StaffSessionInfo
   ): StockInquiryItem {
@@ -3501,6 +3587,9 @@ export class BusinessService {
         productName: input.productName,
         buyerName: input.buyerName.trim() || 'Admin / Kasir',
         restockerName: `Tim Restocker ${branch.code}`,
+        createdByAccountId: session?.accountId,
+        createdByUsername: session?.username,
+        createdByRole: session?.role,
         status: 'OPEN',
         messages: [
           {
@@ -3519,7 +3608,11 @@ export class BusinessService {
 
   appendInquiryMessage(
     inquiryId: string,
-    input: { senderType: 'ADMIN_KASIR' | 'BUYER' | 'RESTOCKER'; body: string; senderLabel?: string },
+    input: {
+      senderType: 'ADMIN_KASIR' | 'BUYER' | 'RESTOCKER' | 'RESELLER';
+      body: string;
+      senderLabel?: string;
+    },
     session?: StaffSessionInfo
   ): StockInquiryItem {
     return this.store.transaction((draft) => {
@@ -3527,6 +3620,12 @@ export class BusinessService {
       if (!inq) throw new Error('Tiket tanya stok tidak ditemukan.');
       if (session) {
         assertBranchAccess(session, inq.branchId);
+        if (
+          session.role === 'RESELLER' &&
+          !isOwnedByReseller(session, inq.createdByAccountId, inq.createdByUsername)
+        ) {
+          throw new Error('Akses ditolak: Reseller hanya dapat membalas tiket miliknya sendiri.');
+        }
       }
       inq.messages.push({
         id: `msg-${uniqueSuffix()}`,
@@ -3535,9 +3634,11 @@ export class BusinessService {
           input.senderLabel ||
           (input.senderType === 'RESTOCKER'
             ? inq.restockerName
-            : input.senderType === 'ADMIN_KASIR'
-              ? 'Admin / Kasir'
-              : inq.buyerName),
+            : input.senderType === 'RESELLER'
+              ? `${session?.fullName ?? inq.buyerName} (Reseller)`
+              : input.senderType === 'ADMIN_KASIR'
+                ? 'Admin / Kasir'
+                : inq.buyerName),
         body: input.body.trim(),
         timestamp:
           new Date().toLocaleTimeString('id-ID', {
@@ -3558,6 +3659,12 @@ export class BusinessService {
       const inq = draft.inquiries.find((i) => i.id === inquiryId);
       if (!inq) throw new Error('Tiket koordinasi stok tidak ditemukan.');
       assertBranchAccess(session, inq.branchId);
+      if (
+        session.role === 'RESELLER' &&
+        !isOwnedByReseller(session, inq.createdByAccountId, inq.createdByUsername)
+      ) {
+        throw new Error('Akses ditolak: Reseller hanya dapat mengubah status tiket miliknya sendiri.');
+      }
       inq.status = status;
       inq.messages.push({
         id: `msg-sys-${Date.now()}`,

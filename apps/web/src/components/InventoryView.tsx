@@ -84,6 +84,8 @@ interface InventoryViewProps {
   movements: StockMovementItem[];
   canManageCatalog?: boolean;
   canManageStock?: boolean;
+  canViewCost?: boolean;
+  canTransferStock?: boolean;
   onAddBranch: (branch: Omit<BranchItem, 'id' | 'isActive'>) => Promise<void> | void;
   onUpdateBranch?: (
     branchId: string,
@@ -139,6 +141,8 @@ export function InventoryView({
   movements,
   canManageCatalog = true,
   canManageStock = true,
+  canViewCost,
+  canTransferStock,
   onAddBranch,
   onUpdateBranch,
   onCreateProduct,
@@ -150,6 +154,8 @@ export function InventoryView({
   onTransferStock,
   onUpdateVariantBarcode,
 }: InventoryViewProps) {
+  const showCostInfo = canViewCost ?? canManageStock;
+  const allowTransfer = canTransferStock ?? canManageCatalog;
   const [activeTab, setActiveTab] = useState<'STOCKS' | 'PRODUCTS' | 'BRANCHES'>('STOCKS');
   const [productSearch, setProductSearch] = useState('');
   const [productFilter, setProductFilter] = useState<'ALL' | 'READY' | 'PO' | 'INACTIVE'>('ALL');
@@ -894,31 +900,35 @@ export function InventoryView({
     e.preventDefault();
     setErrorMsg(null);
     setFeedback(null);
-    if (!adjBranchId || !adjVariantId) {
+    const effectiveBranchId =
+      selectedBranchId !== 'ALL' && !canManageCatalog ? selectedBranchId : adjBranchId;
+    if (!effectiveBranchId || !adjVariantId) {
       setErrorMsg('Pilih cabang dan produk yang akan disesuaikan stoknya terlebih dahulu.');
       return;
     }
     const delta = parseInt(adjDelta, 10);
-    const costNum = Number(adjCost || '0');
+    const costNum = showCostInfo ? Number(adjCost || '0') : 0;
     if (Number.isNaN(delta) || delta === 0) {
       setErrorMsg('Perubahan qty harus berupa angka bulat bukan nol.');
       return;
     }
-    if (Number.isNaN(costNum) || costNum < 0) {
+    if (showCostInfo && (Number.isNaN(costNum) || costNum < 0)) {
       setErrorMsg('HPP per unit tidak boleh bernilai negatif.');
       return;
     }
     setBusy(true);
     try {
       await onAdjustStock(
-        adjBranchId,
+        effectiveBranchId,
         adjVariantId,
         delta,
         costNum.toFixed(2),
         adjNotes.trim() || 'Penyesuaian stok'
       );
       setFeedback(
-        `Penyesuaian stok (${delta > 0 ? `+${delta}` : delta} pcs) berhasil dicatat ke mutasi & jurnal akuntansi.`
+        showCostInfo
+          ? `Penyesuaian stok (${delta > 0 ? `+${delta}` : delta} pcs) berhasil dicatat ke mutasi & jurnal akuntansi.`
+          : `Stok berhasil diperbarui (${delta > 0 ? `+${delta}` : delta} pcs) dan tercatat di riwayat mutasi cabang.`
       );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Gagal menyimpan penyesuaian stok.');
@@ -966,12 +976,18 @@ export function InventoryView({
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900">
-            {canManageStock ? 'Produk, Stok & Cabang Multi-Gudang' : 'Ketersediaan Stok & Katalog Cabang'}
+            {canManageCatalog
+              ? 'Produk, Stok & Cabang Multi-Gudang'
+              : canManageStock
+                ? 'Tambah & Kelola Stok Cabang (Restocker)'
+                : 'Ketersediaan Stok & Katalog Cabang'}
           </h1>
           <p className="text-xs sm:text-sm text-slate-500 mt-1">
-            {canManageStock
+            {canManageCatalog
               ? 'Kelola katalog SKU & Pre-Order, opname FIFO/Weighted Average, mutasi antar-cabang, dan profil cabang.'
-              : 'Pantau ketersediaan stok siap jual, harga eceran/member/grosir, dan lokasi cabang aktif (read-only).'}
+              : canManageStock
+                ? 'Tambah barang masuk, catat stok opname, atur lokasi rak & batas stok minimum, serta cetak stiker barcode cabang.'
+                : 'Pantau ketersediaan stok siap jual, harga eceran/member/grosir, dan lokasi cabang aktif (read-only).'}
           </p>
         </div>
 
@@ -1105,7 +1121,7 @@ export function InventoryView({
                   <th className="text-left font-medium px-3 py-2.5">Kategori / Jenis</th>
                   <th className="text-right font-medium px-3 py-2.5">Eceran</th>
                   <th className="text-right font-medium px-3 py-2.5">Member / Grosir</th>
-                  {canManageStock && (
+                  {showCostInfo && (
                     <th className="text-right font-medium px-3 py-2.5">HPP Default</th>
                   )}
                   <th className="text-left font-medium px-3 py-2.5">Status</th>
@@ -1118,7 +1134,7 @@ export function InventoryView({
                 {filteredProducts.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={canManageStock ? 7 : canManageCatalog ? 6 : 5}
+                      colSpan={showCostInfo ? 7 : canManageStock || canManageCatalog ? 6 : 5}
                       className="px-5 py-8 text-center text-sm text-slate-500"
                     >
                       Tidak ada produk yang cocok dengan filter saat ini.
@@ -1150,7 +1166,7 @@ export function InventoryView({
                           {formatIDR(v.wholesalePrice)} (≥{v.wholesaleMinQty})
                         </div>
                       </td>
-                      {canManageStock && (() => {
+                      {showCostInfo && (() => {
                         const unitProfit = decSub(v.basePrice, v.defaultCostPrice);
                         const baseNum = Number(v.basePrice);
                         const marginPct =
@@ -1431,7 +1447,7 @@ export function InventoryView({
                     <span>
                       {b.code} · {b.isActive ? 'Aktif' : 'Nonaktif'}
                     </span>
-                    {canManageStock && <span>HPP: {b.valuationMethod}</span>}
+                    {showCostInfo && <span>HPP: {b.valuationMethod}</span>}
                   </div>
                   <div className="text-base font-semibold text-slate-900">{b.name}</div>
                   <div className="text-xs text-slate-600">{b.address}</div>
@@ -1473,16 +1489,16 @@ export function InventoryView({
       {activeTab === 'STOCKS' && (
         <div className="space-y-6">
           {/* Inventory Valuation & Alert KPI Strip */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-            <div className="bg-white border border-slate-200 rounded-lg p-3.5">
-              <div className="text-[11px] font-medium text-slate-500">Total Unit Ready-Stock</div>
+          <div className={`grid grid-cols-2 ${showCostInfo ? 'lg:grid-cols-4' : 'sm:grid-cols-3'} gap-3`}>
+            <div className="bg-white border border-slate-200/85 rounded-2xl p-3.5 shadow-2xs">
+              <div className="text-[11px] font-semibold text-slate-500">Total Unit Ready-Stock</div>
               <div className="text-lg font-bold font-mono text-slate-900 mt-0.5 tabular-nums">
                 {stockValuationSummary.totalUnits.toLocaleString('id-ID')} pcs
               </div>
             </div>
-            {canManageStock && (
-              <div className="bg-white border border-slate-200 rounded-lg p-3.5">
-                <div className="text-[11px] font-medium text-slate-500">Valuasi Modal Persediaan</div>
+            {showCostInfo && (
+              <div className="bg-white border border-slate-200/85 rounded-2xl p-3.5 shadow-2xs">
+                <div className="text-[11px] font-semibold text-slate-500">Valuasi Modal Persediaan</div>
                 <div className="text-lg font-bold font-mono text-teal-800 mt-0.5 tabular-nums">
                   {formatIDR(stockValuationSummary.totalAssetValue)}
                 </div>
@@ -1491,13 +1507,13 @@ export function InventoryView({
             <button
               type="button"
               onClick={() => setStockAlertFilter((prev) => (prev === 'LOW' ? 'ALL' : 'LOW'))}
-              className={`text-left border rounded-lg p-3.5 transition-colors ${
+              className={`text-left border rounded-2xl p-3.5 shadow-2xs transition-colors ${
                 stockAlertFilter === 'LOW'
                   ? 'bg-amber-50 border-amber-300'
-                  : 'bg-white border-slate-200 hover:bg-amber-50/40'
+                  : 'bg-white border-slate-200/85 hover:bg-amber-50/40'
               }`}
             >
-              <div className="text-[11px] font-medium text-amber-800">Stok Menipis</div>
+              <div className="text-[11px] font-semibold text-amber-800">Stok Menipis</div>
               <div className="text-lg font-bold font-mono text-amber-700 mt-0.5 tabular-nums">
                 {stockValuationSummary.lowCount} SKU
               </div>
@@ -1505,43 +1521,48 @@ export function InventoryView({
             <button
               type="button"
               onClick={() => setStockAlertFilter((prev) => (prev === 'OUT' ? 'ALL' : 'OUT'))}
-              className={`text-left border rounded-lg p-3.5 transition-colors ${
+              className={`text-left border rounded-2xl p-3.5 shadow-2xs transition-colors ${
                 stockAlertFilter === 'OUT'
                   ? 'bg-rose-50 border-rose-300'
-                  : 'bg-white border-slate-200 hover:bg-rose-50/40'
+                  : 'bg-white border-slate-200/85 hover:bg-rose-50/40'
               }`}
             >
-              <div className="text-[11px] font-medium text-rose-800">Stok Habis (0)</div>
+              <div className="text-[11px] font-semibold text-rose-800">Stok Habis (0)</div>
               <div className="text-lg font-bold font-mono text-rose-700 mt-0.5 tabular-nums">
                 {stockValuationSummary.outCount} SKU
               </div>
             </button>
           </div>
 
-          {/* Adjust + Transfer Panels (Admin only) */}
+          {/* Adjust (+ Transfer for Admin) Panels */}
           {canManageStock && (
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div className={`grid grid-cols-1 ${allowTransfer ? 'lg:grid-cols-2' : ''} gap-5`}>
             <form
               ref={adjustFormRef}
               onSubmit={handleAdjustSubmit}
-              className="bg-white border border-slate-200 rounded-lg p-5 space-y-3"
+              className="bg-white border border-slate-200/85 rounded-2xl p-5 space-y-3.5 shadow-2xs"
             >
-              <div className="flex items-center gap-2">
-                <SlidersHorizontal className="w-4 h-4 text-slate-700" />
-                <h2 className="text-sm font-semibold text-slate-900">
-                  Barang Masuk / Opname Stok (Update HPP &amp; GL Otomatis)
-                </h2>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <SlidersHorizontal className="w-4 h-4 text-teal-700" />
+                  <h2 className="text-sm font-bold text-slate-900">
+                    {showCostInfo
+                      ? 'Barang Masuk / Opname Stok (Update HPP & GL Otomatis)'
+                      : 'Tambah Stok Masuk / Catat Opname Cabang'}
+                  </h2>
+                </div>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label htmlFor="adj-branch" className="block text-xs text-slate-600 mb-1">
+                  <label htmlFor="adj-branch" className="block text-xs font-medium text-slate-600 mb-1">
                     Cabang
                   </label>
                   <select
                     id="adj-branch"
-                    value={adjBranchId}
+                    value={selectedBranchId !== 'ALL' && !canManageCatalog ? selectedBranchId : adjBranchId}
+                    disabled={selectedBranchId !== 'ALL' && !canManageCatalog}
                     onChange={(e) => setAdjBranchId(e.target.value)}
-                    className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-md bg-white"
+                    className="w-full min-h-[38px] px-2.5 py-1.5 text-xs border border-slate-300 rounded-xl bg-white disabled:bg-slate-100"
                   >
                     {branches.map((b) => (
                       <option key={b.id} value={b.id}>
@@ -1551,14 +1572,14 @@ export function InventoryView({
                   </select>
                 </div>
                 <div>
-                  <label htmlFor="adj-sku" className="block text-xs text-slate-600 mb-1">
-                    SKU
+                  <label htmlFor="adj-sku" className="block text-xs font-medium text-slate-600 mb-1">
+                    Produk / SKU
                   </label>
                   <select
                     id="adj-sku"
                     value={adjVariantId}
                     onChange={(e) => setAdjVariantId(e.target.value)}
-                    className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-md bg-white"
+                    className="w-full min-h-[38px] px-2.5 py-1.5 text-xs border border-slate-300 rounded-xl bg-white"
                   >
                     {variants.map((v) => (
                       <option key={v.id} value={v.id}>
@@ -1568,54 +1589,58 @@ export function InventoryView({
                   </select>
                 </div>
                 <div>
-                  <label htmlFor="adj-delta" className="block text-xs text-slate-600 mb-1">
-                    Qty (+/-)
+                  <label htmlFor="adj-delta" className="block text-xs font-medium text-slate-600 mb-1">
+                    Jumlah Tambah / Kurang (+/-)
                   </label>
                   <input
                     id="adj-delta"
                     type="number"
                     value={adjDelta}
                     onChange={(e) => setAdjDelta(e.target.value)}
-                    className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-md font-mono"
+                    className="w-full min-h-[38px] px-2.5 py-1.5 text-xs border border-slate-300 rounded-xl font-mono"
                   />
                 </div>
-                <div>
-                  <label htmlFor="adj-cost" className="block text-xs text-slate-600 mb-1">
-                    HPP Unit (Rp)
-                  </label>
-                  <input
-                    id="adj-cost"
-                    type="number"
-                    value={adjCost}
-                    onChange={(e) => setAdjCost(e.target.value)}
-                    className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-md font-mono"
-                  />
-                </div>
+                {showCostInfo && (
+                  <div>
+                    <label htmlFor="adj-cost" className="block text-xs font-medium text-slate-600 mb-1">
+                      HPP Unit (Rp)
+                    </label>
+                    <input
+                      id="adj-cost"
+                      type="number"
+                      value={adjCost}
+                      onChange={(e) => setAdjCost(e.target.value)}
+                      className="w-full min-h-[38px] px-2.5 py-1.5 text-xs border border-slate-300 rounded-xl font-mono"
+                    />
+                  </div>
+                )}
               </div>
               <div>
-                <label htmlFor="adj-notes" className="block text-xs text-slate-600 mb-1">
-                  Catatan Audit
+                <label htmlFor="adj-notes" className="block text-xs font-medium text-slate-600 mb-1">
+                  Catatan Barang Masuk / Opname
                 </label>
                 <input
                   id="adj-notes"
                   type="text"
                   value={adjNotes}
                   onChange={(e) => setAdjNotes(e.target.value)}
-                  className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-md"
+                  placeholder="Contoh: Restock dari supplier / opname gudang pagi"
+                  className="w-full min-h-[38px] px-3 py-1.5 text-xs border border-slate-300 rounded-xl"
                 />
               </div>
               <button
                 type="submit"
                 disabled={busy || !adjBranchId || !adjVariantId}
-                className="px-4 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-60 rounded-md"
+                className="min-h-[40px] px-4 py-2 text-xs font-bold text-white bg-gradient-to-r from-teal-700 to-emerald-700 hover:from-teal-800 hover:to-emerald-800 disabled:opacity-60 rounded-xl shadow-xs"
               >
-                Simpan Penyesuaian Stok
+                Simpan Penambahan / Penyesuaian Stok
               </button>
             </form>
 
+            {allowTransfer && (
             <form
               onSubmit={handleTransferSubmit}
-              className="bg-white border border-slate-200 rounded-lg p-5 space-y-3"
+              className="bg-white border border-slate-200/85 rounded-2xl p-5 space-y-3.5 shadow-2xs"
             >
               <div className="flex items-center gap-2">
                 <ArrowRightLeft className="w-4 h-4 text-slate-700" />
@@ -1699,11 +1724,12 @@ export function InventoryView({
               <button
                 type="submit"
                 disabled={busy || branches.length < 2 || !trVariantId}
-                className="px-4 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-60 rounded-md"
+                className="min-h-[40px] px-4 py-2 text-xs font-bold text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-60 rounded-xl"
               >
                 Eksekusi Mutasi Antar-Cabang
               </button>
             </form>
+            )}
           </div>
           )}
 
@@ -1763,7 +1789,7 @@ export function InventoryView({
                     <th className="text-left font-medium px-3 py-2.5">SKU &amp; Produk</th>
                     <th className="text-right font-medium px-3 py-2.5">Fisik / Min</th>
                     <th className="text-right font-medium px-3 py-2.5">Terjual</th>
-                    {canManageStock && (
+                    {showCostInfo && (
                       <th className="text-right font-medium px-3 py-2.5">HPP Rata-rata</th>
                     )}
                     {canManageStock && (
@@ -1775,7 +1801,7 @@ export function InventoryView({
                   {visibleStocks.length === 0 ? (
                     <tr>
                       <td
-                        colSpan={canManageStock ? 6 : 4}
+                        colSpan={showCostInfo ? 6 : canManageStock ? 5 : 4}
                         className="px-5 py-8 text-center text-sm text-slate-500"
                       >
                         Tidak ada stok produk yang cocok dengan filter saat ini.
@@ -1814,7 +1840,7 @@ export function InventoryView({
                           <td className="px-3 py-3 text-right font-mono tabular-nums text-slate-600">
                             {row.soldQtyCumulative}
                           </td>
-                          {canManageStock && (
+                          {showCostInfo && (
                             <td className="px-3 py-3 text-right font-mono tabular-nums text-slate-900">
                               {formatIDR(row.weightedAvgCost)}
                             </td>

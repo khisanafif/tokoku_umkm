@@ -1858,7 +1858,7 @@ ${lastReceipt.payments.map((p) => `${p.method.padEnd(9)}: ${formatIDR(p.amount)}
       {/* Sticky Bottom Summary Bar on Android Phone ONLY (< md; Tablet md+ already shows side-by-side POS cart) */}
       {cartLines.length > 0 && (
         <div
-          className={`md:hidden fixed inset-x-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 px-3.5 pt-2.5 shadow-[0_-6px_24px_rgba(15,23,42,0.1)] no-print ${
+          className={`md:hidden fixed inset-x-0 z-30 bg-white border-t border-slate-200 px-3.5 pt-2.5 shadow-[0_-4px_16px_rgba(15,23,42,0.08)] no-print ${
             hasBottomNav
               ? 'bottom-[calc(64px+env(safe-area-inset-bottom))] pb-2.5'
               : 'bottom-0 pb-[max(0.75rem,env(safe-area-inset-bottom))]'
@@ -2099,7 +2099,7 @@ ${lastReceipt.payments.map((p) => `${p.method.padEnd(9)}: ${formatIDR(p.amount)}
       {/* Fullscreen-friendly Store QRIS Display Modal for Cashier Counter */}
       {qrisModalOpen && storeSettings.qrisImageUrl && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75"
           role="dialog"
           aria-modal="true"
           aria-labelledby="pos-qris-title"

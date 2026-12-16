@@ -22,6 +22,7 @@ enum UserRole {
   ADMIN
   KASIR
   RESTOCKER
+  RESELLER
   PEMBELI
 }
 

@@ -97,7 +97,7 @@ interface WhatsAppViewProps {
   }) => Promise<StockInquiryItem | void>;
   onSendInquiryMessage: (
     inquiryId: string,
-    senderType: 'ADMIN_KASIR' | 'RESTOCKER',
+    senderType: 'ADMIN_KASIR' | 'RESTOCKER' | 'RESELLER',
     body: string
   ) => Promise<void> | void;
   onUpdateInquiryStatus?: (
@@ -970,6 +970,11 @@ export function WhatsAppView({
                   <div className="space-y-1 min-w-0">
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm font-semibold text-slate-900">
                       <span className="font-mono">{order.orderCode}</span>
+                      {order.resellerName && (
+                        <span className="px-2 py-0.5 text-[10px] font-bold rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200">
+                          Reseller: {order.resellerName}
+                        </span>
+                      )}
                       <span className="text-slate-300">·</span>
                       <span>{order.customerName}</span>
                       <span className="text-xs font-mono font-normal text-slate-500">
@@ -1483,7 +1488,9 @@ export function WhatsAppView({
                       ? 'bg-slate-50 border-slate-200 text-xs text-slate-600'
                       : msg.senderType === 'RESTOCKER'
                         ? 'bg-teal-50/60 border-teal-200 text-slate-900 ml-3 sm:ml-8'
-                        : 'bg-white border-slate-200 text-slate-900 mr-3 sm:mr-8'
+                        : msg.senderType === 'RESELLER'
+                          ? 'bg-indigo-50/70 border-indigo-200 text-slate-900 mr-3 sm:mr-8'
+                          : 'bg-white border-slate-200 text-slate-900 mr-3 sm:mr-8'
                   }`}
                 >
                   <div className="flex justify-between gap-2 text-xs text-slate-500 mb-1">

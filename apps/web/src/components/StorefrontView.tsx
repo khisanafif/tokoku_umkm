@@ -174,8 +174,9 @@ function ProductIllustration({ variant }: { variant: ProductVariantItem }) {
           src={variant.imageUrl}
           alt={variant.productName}
           loading="lazy"
+          decoding="async"
           onError={() => setImgFailed(true)}
-          className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
+          className="w-full h-full object-cover"
         />
       ) : (
         <div
@@ -195,11 +196,11 @@ function ProductIllustration({ variant }: { variant: ProductVariantItem }) {
           )}
         </div>
       )}
-      <div className="absolute top-2 left-2 px-2 py-0.5 rounded-full bg-white/92 backdrop-blur-sm shadow-xs text-[10px] sm:text-[11px] font-semibold text-slate-700 max-w-[75%] truncate">
+      <div className="absolute top-2 left-2 px-2 py-0.5 rounded-full bg-white/95 shadow-xs text-[10px] sm:text-[11px] font-semibold text-slate-700 max-w-[75%] truncate">
         {variant.category}
       </div>
       {variant.isPreorder && (
-        <div className="absolute top-2 right-2 px-2 py-0.5 rounded-full bg-indigo-600/90 backdrop-blur-sm text-[10px] sm:text-[11px] font-semibold text-white shadow-xs">
+        <div className="absolute top-2 right-2 px-2 py-0.5 rounded-full bg-indigo-600 text-[10px] sm:text-[11px] font-semibold text-white shadow-xs">
           PO
         </div>
       )}
@@ -1417,16 +1418,12 @@ export function StorefrontView({
         </section>
       ) : (
         <>
-          {/* Modern Storefront Hero (Compact on Android Phone so products appear fast above the fold) */}
-          <section className="relative overflow-hidden rounded-2xl sm:rounded-3xl bg-gradient-to-br from-slate-900 via-teal-950 to-slate-900 text-white p-4 sm:p-8 lg:p-10 shadow-xl shadow-slate-900/10">
-            {/* Subtle ambient glow */}
-            <div className="pointer-events-none absolute -top-24 -right-24 w-72 h-72 rounded-full bg-teal-500/20 blur-3xl" />
-            <div className="pointer-events-none absolute -bottom-24 -left-16 w-64 h-64 rounded-full bg-emerald-500/15 blur-3xl" />
-
+          {/* Modern Storefront Hero (Compact on Android Phone & GPU-light for battery savings) */}
+          <section className="relative overflow-hidden rounded-2xl sm:rounded-3xl bg-gradient-to-br from-slate-900 via-teal-950 to-slate-900 text-white p-4 sm:p-8 lg:p-10 shadow-md">
             <div className="relative grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6 lg:gap-8 items-center">
               <div className="lg:col-span-7 space-y-3 sm:space-y-4">
-                <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/10 border border-white/15 text-[11px] sm:text-xs font-medium text-teal-200 backdrop-blur-sm">
-                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/10 border border-white/15 text-[11px] sm:text-xs font-medium text-teal-200">
+                  <span className="w-2 h-2 rounded-full bg-emerald-400" />
                   {activeTab === 'PREORDER'
                     ? 'Program Pre-Order Batch Terbatas'
                     : `Stok Real-Time · ${activeBranchesSummary}`}
@@ -1441,7 +1438,7 @@ export function StorefrontView({
                 </p>
 
                 {/* Integrated Search + Branch Selector + GPS Bar */}
-                <div className="bg-white/10 backdrop-blur-md border border-white/15 rounded-2xl p-2 flex flex-col sm:flex-row gap-2 max-w-2xl">
+                <div className="bg-white/10 border border-white/15 rounded-2xl p-2 flex flex-col sm:flex-row gap-2 max-w-2xl">
                   <div className="relative flex-1">
                     <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
                     <label htmlFor="storefront-search" className="sr-only">
@@ -1497,7 +1494,7 @@ export function StorefrontView({
 
               {/* Right Hero Trust Highlights (Horizontal Scrollable Pills on Mobile/Tablet, Stacked on Desktop) */}
               <div className="lg:col-span-5 flex overflow-x-auto no-scrollbar gap-2.5 pb-0.5 lg:grid lg:grid-cols-1 lg:gap-3">
-                <div className="min-w-[215px] lg:min-w-0 flex items-start gap-3 p-3 sm:p-3.5 rounded-2xl bg-white/[0.06] border border-white/10 backdrop-blur-sm shrink-0">
+                <div className="min-w-[215px] lg:min-w-0 flex items-start gap-3 p-3 sm:p-3.5 rounded-2xl bg-white/[0.08] border border-white/10 shrink-0">
                   <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-teal-500/20 text-teal-300 flex items-center justify-center shrink-0">
                     <Truck className="w-4 h-4" />
                   </div>
@@ -1510,7 +1507,7 @@ export function StorefrontView({
                     </div>
                   </div>
                 </div>
-                <div className="min-w-[215px] lg:min-w-0 flex items-start gap-3 p-3 sm:p-3.5 rounded-2xl bg-white/[0.06] border border-white/10 backdrop-blur-sm shrink-0">
+                <div className="min-w-[215px] lg:min-w-0 flex items-start gap-3 p-3 sm:p-3.5 rounded-2xl bg-white/[0.08] border border-white/10 shrink-0">
                   <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-emerald-500/20 text-emerald-300 flex items-center justify-center shrink-0">
                     <Clock className="w-4 h-4" />
                   </div>
@@ -1519,7 +1516,7 @@ export function StorefrontView({
                     <div className="text-[11px] sm:text-xs text-slate-300 mt-0.5 line-clamp-2">{heroPoSummary.highlight}</div>
                   </div>
                 </div>
-                <div className="min-w-[215px] lg:min-w-0 flex items-start gap-3 p-3 sm:p-3.5 rounded-2xl bg-white/[0.06] border border-white/10 backdrop-blur-sm shrink-0">
+                <div className="min-w-[215px] lg:min-w-0 flex items-start gap-3 p-3 sm:p-3.5 rounded-2xl bg-white/[0.08] border border-white/10 shrink-0">
                   <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-amber-500/20 text-amber-300 flex items-center justify-center shrink-0">
                     <Sparkles className="w-4 h-4" />
                   </div>

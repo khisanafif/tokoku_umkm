@@ -220,10 +220,10 @@ export function StaffAccountsCard({ staffToken, branches }: StaffAccountsCardPro
         <KeyRound className="w-4 h-4 text-teal-700" />
         <div>
           <h2 className="text-base font-semibold text-slate-900">
-            Akun Login Staf Terpadu (Admin, Kasir &amp; Restocker)
+            Akun Login Staf &amp; Mitra (Admin, Kasir, Restocker &amp; Reseller)
           </h2>
           <p className="text-xs text-slate-500">
-            Kelola username, password, nomor WhatsApp, dan penugasan cabang untuk setiap staf.
+            Kelola username, password, WhatsApp, dan penugasan cabang: <strong>Restocker</strong> = petugas tambah stok gudang, <strong>Reseller</strong> = penjual / mitra dropship.
           </p>
         </div>
       </div>
@@ -240,7 +240,7 @@ export function StaffAccountsCard({ staffToken, branches }: StaffAccountsCardPro
             minLength={3}
             value={username}
             onChange={(e) => setUsername(e.target.value)}
-            placeholder="reseller_jkt"
+            placeholder="kasir_jkt / stok_01 / reseller_ani"
             className="w-full px-3 py-1.5 text-sm border border-slate-300 rounded-md font-mono"
           />
         </div>
@@ -298,8 +298,9 @@ export function StaffAccountsCard({ staffToken, branches }: StaffAccountsCardPro
             className="w-full px-2.5 py-1.5 text-sm border border-slate-300 rounded-md bg-white"
           >
             <option value="KASIR">Kasir (POS)</option>
-            <option value="RESTOCKER">Restocker / Reseller</option>
-            <option value="ADMIN">Admin</option>
+            <option value="RESTOCKER">Restocker (Petugas Stok)</option>
+            <option value="RESELLER">Reseller (Penjual / Dropship)</option>
+            <option value="ADMIN">Admin (Pemilik)</option>
           </select>
         </div>
         <div>
@@ -364,8 +365,24 @@ export function StaffAccountsCard({ staffToken, branches }: StaffAccountsCardPro
                     <tr>
                       <td className="px-3 py-2 font-mono font-medium text-slate-900">{acc.username}</td>
                       <td className="px-3 py-2 text-slate-700">{acc.fullName}</td>
-                      <td className="px-3 py-2 font-mono text-teal-800">
-                        {acc.role === 'RESTOCKER' ? 'RESTOCKER / RESELLER' : acc.role}
+                      <td className="px-3 py-2 font-mono">
+                        <span
+                          className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                            acc.role === 'ADMIN'
+                              ? 'bg-teal-50 text-teal-800'
+                              : acc.role === 'KASIR'
+                                ? 'bg-sky-50 text-sky-800'
+                                : acc.role === 'RESTOCKER'
+                                  ? 'bg-amber-50 text-amber-900'
+                                  : 'bg-indigo-50 text-indigo-800'
+                          }`}
+                        >
+                          {acc.role === 'RESTOCKER'
+                            ? 'RESTOCKER (STOK)'
+                            : acc.role === 'RESELLER'
+                              ? 'RESELLER (PENJUAL)'
+                              : acc.role}
+                        </span>
                       </td>
                       <td className="px-3 py-2 font-mono text-slate-600">{acc.whatsappNumber || '—'}</td>
                       <td className="px-3 py-2 text-slate-600">

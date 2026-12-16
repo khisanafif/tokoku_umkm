@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { ArrowLeft, Eye, EyeOff, KeyRound, Lock, ShieldAlert, Store, UserCheck, X } from 'lucide-react';
 import { apiUrl } from '../lib/apiClient';
 
-export type StaffPortalRole = 'ADMIN' | 'KASIR' | 'RESTOCKER';
+export type StaffPortalRole = 'ADMIN' | 'KASIR' | 'RESTOCKER' | 'RESELLER';
 
 export interface ActiveStaffSession {
   token: string;
@@ -99,7 +99,7 @@ export function StaffLoginModal({
       {/* Header */}
       <div className="px-6 py-5 bg-gradient-to-br from-teal-700 via-teal-800 to-slate-900 text-white flex items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
-          <div className="w-10 h-10 rounded-xl bg-white/15 backdrop-blur-xs border border-white/20 text-white flex items-center justify-center shrink-0">
+          <div className="w-10 h-10 rounded-xl bg-white/15 border border-white/20 text-white flex items-center justify-center shrink-0">
             <KeyRound className="w-5 h-5" />
           </div>
           <div className="min-w-0">
@@ -107,7 +107,7 @@ export function StaffLoginModal({
               Login Portal Staf
             </h2>
             <p className="text-xs text-teal-100/90 truncate">
-              Admin, Kasir POS &amp; Restocker · {storeName}
+              Admin, Kasir, Restocker &amp; Reseller · {storeName}
             </p>
           </div>
         </div>
@@ -163,7 +163,10 @@ export function StaffLoginModal({
                 Kasir POS
               </span>
               <span className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-900 border border-amber-200/70">
-                Gudang / Restocker
+                Restocker (Stok)
+              </span>
+              <span className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-indigo-50 text-indigo-800 border border-indigo-200/70">
+                Reseller (Penjual)
               </span>
             </div>
 
@@ -270,7 +273,7 @@ export function StaffLoginModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-[1px] p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="staff-login-title"

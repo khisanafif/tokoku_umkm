@@ -121,7 +121,7 @@ test('StaffAuthStore persists accounts atomically across PersistentStore restart
   }
 });
 
-test('Environment passwords unlock Admin, Kasir, and Restocker immediately', () => {
+test('Environment passwords unlock Admin, Kasir, Restocker, and Reseller immediately', () => {
   const store = new StaffAuthStore({
     env: {
       ADMIN_USERNAME: 'boss',
@@ -130,6 +130,8 @@ test('Environment passwords unlock Admin, Kasir, and Restocker immediately', () 
       KASIR_PASSWORD: 'KasirEnvPassword!',
       RESTOCKER_USERNAME: 'gudang1',
       RESTOCKER_PASSWORD: 'RestockEnvPassword!',
+      RESELLER_USERNAME: 'penjual1',
+      RESELLER_PASSWORD: 'ResellerEnvPassword!',
     },
   });
 
@@ -137,6 +139,7 @@ test('Environment passwords unlock Admin, Kasir, and Restocker immediately', () 
   assert.equal(store.authenticate('boss', 'EnvStrongPassword!')?.role, 'ADMIN');
   assert.equal(store.authenticate('pos1', 'KasirEnvPassword!')?.role, 'KASIR');
   assert.equal(store.authenticate('gudang1', 'RestockEnvPassword!')?.role, 'RESTOCKER');
+  assert.equal(store.authenticate('penjual1', 'ResellerEnvPassword!')?.role, 'RESELLER');
   assert.equal(store.authenticate('boss', 'wrong'), null);
 });
 

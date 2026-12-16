@@ -821,14 +821,14 @@ export const SEED_INQUIRIES: StockInquiryItem[] = [
     sku: 'GRN-PRO-64M',
     productName: 'Burr Espresso Grinder 64mm',
     buyerName: 'Siti Rahmawati (Admin/Kasir JKT-01)',
-    restockerName: 'Dika Pratama (Restocker / Reseller JKT-01)',
+    restockerName: 'Dika Pratama (Restocker Gudang JKT-01)',
     status: 'OPEN',
     messages: [
       {
         id: 'm1',
         senderType: 'SYSTEM',
         senderLabel: 'Sistem Koordinasi Internal',
-        body: 'Konteks otomatis dilampirkan: SKU GRN-PRO-64M · Cabang Jakarta Pusat (Stok tersedia: 12 pcs · Rak: RAK-A01). Kanal khusus internal Admin/Kasir ↔ Restocker / Reseller.',
+        body: 'Konteks otomatis dilampirkan: SKU GRN-PRO-64M · Cabang Jakarta Pusat (Stok tersedia: 12 pcs · Rak: RAK-A01). Kanal koordinasi Admin/Kasir ↔ Restocker Gudang / Reseller.',
         timestamp: '06:05 WIB',
       },
       {
@@ -841,7 +841,7 @@ export const SEED_INQUIRIES: StockInquiryItem[] = [
       {
         id: 'm3',
         senderType: 'RESTOCKER',
-        senderLabel: 'Dika Pratama (Restocker / Reseller JKT-01)',
+        senderLabel: 'Dika Pratama (Restocker Gudang JKT-01)',
         body: 'Betul Bu Siti, unit di RAK-A01 sudah batch November 2026 lengkap dengan bellows & anti-popcorn lid. Siap kami kemas untuk pengiriman instan hari ini.',
         timestamp: '06:09 WIB',
       },

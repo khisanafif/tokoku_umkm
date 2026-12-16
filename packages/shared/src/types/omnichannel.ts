@@ -200,6 +200,9 @@ export interface OrderItemRecord {
   offlineQueued?: boolean;
   offlineClientTxId?: string;
   posShiftId?: string;
+  resellerAccountId?: string;
+  resellerUsername?: string;
+  resellerName?: string;
   createdAt: string;
 }
 
@@ -281,7 +284,7 @@ export interface MessageTemplateItem {
 
 export interface InquiryMessageItem {
   id: string;
-  senderType: 'ADMIN_KASIR' | 'BUYER' | 'RESTOCKER' | 'SYSTEM';
+  senderType: 'ADMIN_KASIR' | 'BUYER' | 'RESTOCKER' | 'RESELLER' | 'SYSTEM';
   senderLabel: string;
   body: string;
   timestamp: string;
@@ -296,6 +299,9 @@ export interface StockInquiryItem {
   productName: string;
   buyerName: string;
   restockerName: string;
+  createdByAccountId?: string;
+  createdByUsername?: string;
+  createdByRole?: 'ADMIN' | 'KASIR' | 'RESTOCKER' | 'RESELLER';
   status: 'OPEN' | 'RESOLVED';
   messages: InquiryMessageItem[];
 }

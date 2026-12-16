@@ -84,6 +84,31 @@ export function CameraBarcodeScannerModal({
     let stopped = false;
     let stream: MediaStream | null = null;
     let timerId: number | null = null;
+    let idleTimeoutId: number | null = null;
+
+    const releaseStream = () => {
+      stopped = true;
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+        timerId = null;
+      }
+      if (idleTimeoutId !== null) {
+        window.clearTimeout(idleTimeoutId);
+        idleTimeoutId = null;
+      }
+      if (stream) {
+        stream.getTracks().forEach((t) => t.stop());
+        stream = null;
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState !== 'visible') {
+        releaseStream();
+        onCloseRef.current();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
 
     setCameraError(null);
     setCameraReady(false);
@@ -100,16 +125,19 @@ export function CameraBarcodeScannerModal({
       setCameraError(
         'Browser ini tidak mengizinkan akses kamera (pastikan situs dibuka lewat HTTPS).'
       );
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       return;
     }
 
     const startCamera = async () => {
       try {
+        // Battery-optimized resolution & framerate (640x480 @ 15fps is sharp for 1D/2D barcodes)
         stream = await navigator.mediaDevices.getUserMedia({
           video: {
             facingMode: { ideal: 'environment' },
-            width: { ideal: 1280 },
-            height: { ideal: 720 },
+            width: { ideal: 640 },
+            height: { ideal: 480 },
+            frameRate: { ideal: 15, max: 20 },
           },
           audio: false,
         });
@@ -124,6 +152,17 @@ export function CameraBarcodeScannerModal({
           setCameraReady(true);
         }
 
+        // Auto-stop camera after 90s idle to prevent battery drain if left open
+        const resetIdleGuard = () => {
+          if (idleTimeoutId !== null) window.clearTimeout(idleTimeoutId);
+          idleTimeoutId = window.setTimeout(() => {
+            releaseStream();
+            setCameraReady(false);
+            setCameraError('Kamera dimatikan otomatis setelah 90 detik tidak aktif untuk menghemat baterai. Tutup dan buka lagi jika ingin scan.');
+          }, 90_000);
+        };
+        resetIdleGuard();
+
         if (!hasNativeDetector || !DetectorCtor) return;
 
         const detector = new DetectorCtor({
@@ -133,7 +172,7 @@ export function CameraBarcodeScannerModal({
         const scanFrame = async () => {
           if (stopped) return;
           const v = videoRef.current;
-          if (v && v.readyState >= 2) {
+          if (document.visibilityState === 'visible' && v && v.readyState >= 2) {
             try {
               const results = await detector.detect(v);
               const raw = results.find((r) => r.rawValue && r.rawValue.trim())?.rawValue?.trim();
@@ -142,6 +181,7 @@ export function CameraBarcodeScannerModal({
                 const isSameRecent =
                   lastCodeRef.current.code === raw && now - lastCodeRef.current.at < 1400;
                 if (!isSameRecent) {
+                  resetIdleGuard();
                   lastCodeRef.current = { code: raw, at: now };
                   const feedback = onDetectedRef.current(raw);
                   if (!continuous) {
@@ -149,7 +189,7 @@ export function CameraBarcodeScannerModal({
                   }
                   setLastScannedBanner(feedback || `Terdeteksi: ${raw}`);
                   if (!continuous) {
-                    stopped = true;
+                    releaseStream();
                     onCloseRef.current();
                     return;
                   }
@@ -162,7 +202,7 @@ export function CameraBarcodeScannerModal({
           if (!stopped) {
             timerId = window.setTimeout(() => {
               void scanFrame();
-            }, 220);
+            }, 350);
           }
         };
 
@@ -180,11 +220,8 @@ export function CameraBarcodeScannerModal({
     void startCamera();
 
     return () => {
-      stopped = true;
-      if (timerId !== null) window.clearTimeout(timerId);
-      if (stream) {
-        stream.getTracks().forEach((t) => t.stop());
-      }
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      releaseStream();
     };
   }, [open, continuous]);
 
@@ -207,7 +244,7 @@ export function CameraBarcodeScannerModal({
 
   const modal = (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 backdrop-blur-xs p-3 sm:p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-3 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="camera-scanner-title"
@@ -254,7 +291,7 @@ export function CameraBarcodeScannerModal({
               {/* Scanning reticle frame */}
               <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-8">
                 <div className="relative w-full max-w-[260px] h-28 rounded-xl border-2 border-teal-400/90 shadow-[0_0_0_9999px_rgba(2,6,23,0.45)]">
-                  <div className="absolute inset-x-3 top-1/2 -translate-y-1/2 h-0.5 bg-emerald-400/90 animate-pulse" />
+                  <div className="absolute inset-x-3 top-1/2 -translate-y-1/2 h-0.5 bg-emerald-400/90" />
                 </div>
               </div>
               {!cameraReady && (

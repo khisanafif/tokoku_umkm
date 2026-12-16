@@ -14,7 +14,7 @@ import {
   type StaffAuthenticatedRequest,
 } from './authMiddleware';
 
-const roleSchema = z.enum(['ADMIN', 'KASIR', 'RESTOCKER']);
+const roleSchema = z.enum(['ADMIN', 'KASIR', 'RESTOCKER', 'RESELLER']);
 
 const createAccountSchema = z.object({
   username: z.string().min(3).max(32),
@@ -101,6 +101,16 @@ export function createStaffRouter(
             typeof body.restockerBranchId === 'string' ? body.restockerBranchId : undefined,
           restockerWhatsapp:
             typeof body.restockerWhatsapp === 'string' ? body.restockerWhatsapp : undefined,
+          resellerUsername:
+            typeof body.resellerUsername === 'string' ? body.resellerUsername : undefined,
+          resellerPassword:
+            typeof body.resellerPassword === 'string' ? body.resellerPassword : undefined,
+          resellerFullName:
+            typeof body.resellerFullName === 'string' ? body.resellerFullName : undefined,
+          resellerBranchId:
+            typeof body.resellerBranchId === 'string' ? body.resellerBranchId : undefined,
+          resellerWhatsapp:
+            typeof body.resellerWhatsapp === 'string' ? body.resellerWhatsapp : undefined,
         })
       );
 

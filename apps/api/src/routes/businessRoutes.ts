@@ -632,6 +632,57 @@ export function createBusinessRouter(
     }
   });
 
+  // Reseller Sales Order Entry (Mitra Penjual — otomatis harga Reseller/Grosir & status PENDING)
+  router.post(
+    '/orders/reseller',
+    requireStaff(staffAuth, ['RESELLER']),
+    async (req, res) => {
+      const parsed = checkoutSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({
+          error: parsed.error.issues[0]?.message || 'Data pesanan reseller tidak valid.',
+        });
+      }
+      try {
+        const session = (req as StaffAuthenticatedRequest).staffSession!;
+        const result = await runWrite(() =>
+          service.checkoutOrder(
+            {
+              ...parsed.data,
+              channel: SalesChannel.WHATSAPP,
+              customerEmail: parsed.data.customerEmail || undefined,
+              markPaidImmediately: false,
+            },
+            session
+          )
+        );
+        const sanitizedOrder = {
+          ...result.order,
+          totalCogs: '0.00',
+          items: result.order.items.map((it) => ({ ...it, unitCogs: '0.00', lineCogs: '0.00' })),
+        };
+        const sanitizedStocks = result.updatedStocks.map((s) => ({
+          ...s,
+          weightedAvgCost: '0.00',
+          fifoBatches: [],
+        }));
+        const sanitizedVariants = result.updatedVariants
+          .filter((v) => v.isActive !== false)
+          .map((v) => ({ ...v, defaultCostPrice: '0.00' }));
+        res.status(result.duplicate ? 200 : 201).json({
+          duplicate: result.duplicate,
+          order: sanitizedOrder,
+          updatedStocks: sanitizedStocks,
+          updatedVariants: sanitizedVariants,
+        });
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Gagal membuat pesanan reseller.',
+        });
+      }
+    }
+  );
+
   // Staff Manual Order Entry (WhatsApp / DM Instagram / Telepon)
   router.post(
     '/orders/manual',
@@ -1053,10 +1104,10 @@ export function createBusinessRouter(
     }
   );
 
-  // Inventory Adjustment, Metadata & Transfer
+  // Inventory Adjustment, Metadata & Transfer (Restocker dapat menambah/kelola stok cabang sendiri; Transfer hanya Admin)
   router.patch(
     '/inventory/stock-meta',
-    requireStaff(staffAuth, ['ADMIN']),
+    requireStaff(staffAuth, ['ADMIN', 'RESTOCKER']),
     async (req, res) => {
       const schema = z.object({
         branchId: z.string().min(1).max(64),
@@ -1073,7 +1124,12 @@ export function createBusinessRouter(
       try {
         const session = (req as StaffAuthenticatedRequest).staffSession!;
         const stock = await runWrite(() => service.updateBranchStockMeta(parsed.data, session));
-        res.json({ stock });
+        res.json({
+          stock:
+            session.role === 'RESTOCKER'
+              ? { ...stock, weightedAvgCost: '0.00', fifoBatches: [] }
+              : stock,
+        });
       } catch (err) {
         res.status(400).json({
           error: err instanceof Error ? err.message : 'Gagal memperbarui aturan stok.',
@@ -1084,7 +1140,7 @@ export function createBusinessRouter(
 
   router.post(
     '/inventory/adjust',
-    requireStaff(staffAuth, ['ADMIN']),
+    requireStaff(staffAuth, ['ADMIN', 'RESTOCKER']),
     async (req, res) => {
       const parsed = inventoryAdjustSchema.safeParse(req.body);
       if (!parsed.success) {
@@ -1098,12 +1154,18 @@ export function createBusinessRouter(
               branchId: parsed.data.branchId,
               variantId: parsed.data.variantId,
               qtyDelta: parsed.data.qtyDelta,
-              unitCost: parsed.data.unitCost ?? '0.00',
+              unitCost: session.role === 'ADMIN' ? parsed.data.unitCost ?? '0.00' : '0.00',
               notes: parsed.data.notes,
             },
             session
           )
         );
+        if (session.role === 'RESTOCKER') {
+          return res.status(201).json({
+            stock: { ...result.stock, weightedAvgCost: '0.00', fifoBatches: [] },
+            movement: { ...result.movement, unitCost: '0.00' },
+          });
+        }
         res.status(201).json(result);
       } catch (err) {
         res.status(400).json({ error: err instanceof Error ? err.message : 'Gagal menyesuaikan stok.' });
@@ -1199,7 +1261,7 @@ export function createBusinessRouter(
 
   router.post(
     '/inquiries',
-    requireStaff(staffAuth, ['ADMIN', 'KASIR', 'RESTOCKER']),
+    requireStaff(staffAuth, ['ADMIN', 'KASIR', 'RESTOCKER', 'RESELLER']),
     async (req, res) => {
       const schema = z.object({
         branchId: z.string().min(1).max(64),
@@ -1213,8 +1275,18 @@ export function createBusinessRouter(
         return res.status(400).json({ error: 'Data tiket koordinasi stok tidak valid.' });
       }
       const session = (req as StaffAuthenticatedRequest).staffSession!;
-      const initialSenderType: 'ADMIN_KASIR' | 'RESTOCKER' =
-        session.role === 'RESTOCKER' ? 'RESTOCKER' : 'ADMIN_KASIR';
+      const initialSenderType: 'ADMIN_KASIR' | 'RESTOCKER' | 'RESELLER' =
+        session.role === 'RESTOCKER'
+          ? 'RESTOCKER'
+          : session.role === 'RESELLER'
+            ? 'RESELLER'
+            : 'ADMIN_KASIR';
+      const roleLabel =
+        session.role === 'RESTOCKER'
+          ? 'Restocker Gudang'
+          : session.role === 'RESELLER'
+            ? 'Reseller'
+            : 'Admin / Kasir';
       try {
         const inquiry = await runWrite(() =>
           service.createInquiry(
@@ -1223,8 +1295,9 @@ export function createBusinessRouter(
               sku: parsed.data.sku,
               productName: parsed.data.productName,
               buyerName:
-                parsed.data.buyerName?.trim() ||
-                `${session.fullName} (${session.role === 'RESTOCKER' ? 'Restocker' : 'Admin / Kasir'})`,
+                session.role === 'RESELLER'
+                  ? `${session.fullName} (Reseller)`
+                  : parsed.data.buyerName?.trim() || `${session.fullName} (${roleLabel})`,
               initialMessage: parsed.data.initialMessage,
               senderType: initialSenderType,
             },
@@ -1240,10 +1313,10 @@ export function createBusinessRouter(
 
   router.post(
     '/inquiries/:id/messages',
-    requireStaff(staffAuth, ['ADMIN', 'KASIR', 'RESTOCKER']),
+    requireStaff(staffAuth, ['ADMIN', 'KASIR', 'RESTOCKER', 'RESELLER']),
     async (req, res) => {
       const schema = z.object({
-        senderType: z.enum(['ADMIN_KASIR', 'RESTOCKER']),
+        senderType: z.enum(['ADMIN_KASIR', 'RESTOCKER', 'RESELLER']),
         body: z.string().min(1).max(600),
       });
       const parsed = schema.safeParse(req.body);
@@ -1252,12 +1325,18 @@ export function createBusinessRouter(
       }
       const session = (req as StaffAuthenticatedRequest).staffSession!;
       try {
-        const effectiveSenderType: 'ADMIN_KASIR' | 'RESTOCKER' =
-          session.role === 'RESTOCKER' ? 'RESTOCKER' : parsed.data.senderType;
+        const effectiveSenderType: 'ADMIN_KASIR' | 'RESTOCKER' | 'RESELLER' =
+          session.role === 'RESTOCKER'
+            ? 'RESTOCKER'
+            : session.role === 'RESELLER'
+              ? 'RESELLER'
+              : parsed.data.senderType;
         const senderLabel =
           effectiveSenderType === 'RESTOCKER'
             ? `${session.fullName} (Restocker)`
-            : `${session.fullName} (Admin / Kasir)`;
+            : effectiveSenderType === 'RESELLER'
+              ? `${session.fullName} (Reseller)`
+              : `${session.fullName} (Admin / Kasir)`;
         const inquiry = await runWrite(() =>
           service.appendInquiryMessage(
             String(req.params.id),
@@ -1278,7 +1357,7 @@ export function createBusinessRouter(
 
   router.patch(
     '/inquiries/:id/status',
-    requireStaff(staffAuth, ['ADMIN', 'KASIR', 'RESTOCKER']),
+    requireStaff(staffAuth, ['ADMIN', 'KASIR', 'RESTOCKER', 'RESELLER']),
     async (req, res) => {
       const schema = z.object({
         status: z.enum(['OPEN', 'RESOLVED']),

@@ -662,7 +662,7 @@ test('updateOrderShipping posts balanced 1103/4102 adjustment journal on shippin
   }
 });
 
-test('Restocker bootstrap masks HPP/FIFO costs, hides inactive products, and returns empty movements/journals', () => {
+test('Restocker bootstrap masks HPP/FIFO/movement costs, hides inactive products, and returns branch movements only', () => {
   const filePath = makeTempStorePath('restocker-hpp-mask');
   try {
     const store = new PersistentStore(filePath);
@@ -673,8 +673,8 @@ test('Restocker bootstrap masks HPP/FIFO costs, hides inactive products, and ret
     const restockerSession = {
       token: 'tok-restocker',
       accountId: 'stf-restocker-1',
-      username: 'reseller1',
-      fullName: 'Rina Reseller',
+      username: 'gudang1',
+      fullName: 'Dika Restocker',
       role: 'RESTOCKER' as const,
       branchId: 'br-jkt-01',
       whatsappNumber: '628120000000',
@@ -682,7 +682,7 @@ test('Restocker bootstrap masks HPP/FIFO costs, hides inactive products, and ret
     };
 
     const boot = service.getBootstrapPayload(restockerSession);
-    assert.deepEqual(boot.movements, []);
+    assert.ok(boot.movements.every((m) => m.branchId === 'br-jkt-01' && m.unitCost === '0.00'));
     assert.deepEqual(boot.journals, []);
     assert.ok(boot.variants.every((v) => v.isActive !== false));
     assert.ok(!boot.variants.some((v) => v.id === firstVar.id));
@@ -696,7 +696,7 @@ test('Restocker bootstrap masks HPP/FIFO costs, hides inactive products, and ret
       sku: 'TEST-SKU',
       productName: 'Test Produk',
       buyerName: 'Admin Utama',
-      initialMessage: 'Stok aman untuk reseller?',
+      initialMessage: 'Stok aman untuk restock?',
       senderType: 'ADMIN_KASIR',
     });
     assert.equal(inq.messages[0].senderType, 'ADMIN_KASIR');
@@ -729,7 +729,7 @@ test('PersistentStore uses /tmp/niagaomni-store.json when VERCEL=1', () => {
   }
 });
 
-test('createApp enforces Restocker RBAC 403 on barcode/order/inventory routes and keeps ADMIN_KASIR senderType', async () => {
+test('createApp separates Restocker (stock manager) vs Reseller (sales partner) RBAC strictly', async () => {
   const { createApp } = await import('./createApp');
   const http = await import('node:http');
   const filePath = makeTempStorePath('http-rbac');
@@ -742,9 +742,15 @@ test('createApp enforces Restocker RBAC 403 on barcode/order/inventory routes an
       restockerUsername: 'rbac_restocker',
       restockerPassword: 'RestockerPassword#1',
       restockerBranchId: 'br-jkt-01',
+      resellerUsername: 'rbac_reseller',
+      resellerPassword: 'ResellerPassword#1',
+      resellerFullName: 'Rina Penjual',
+      resellerBranchId: 'br-jkt-01',
     });
     const adminSess = bundle.staffAuth.authenticate('rbac_admin', 'AdminPassword#1')!;
     const restockerSess = bundle.staffAuth.authenticate('rbac_restocker', 'RestockerPassword#1')!;
+    const resellerSess = bundle.staffAuth.authenticate('rbac_reseller', 'ResellerPassword#1')!;
+    const readyVar = bundle.persistentStore.getSnapshot().variants.find((v) => !v.isPreorder)!;
 
     server = http.createServer(bundle.app);
     await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve));
@@ -752,16 +758,80 @@ test('createApp enforces Restocker RBAC 403 on barcode/order/inventory routes an
     const port = typeof addr === 'object' && addr ? addr.port : 0;
     const base = `http://127.0.0.1:${port}`;
 
-    const lockedChecks: Array<[string, string, Record<string, unknown>]> = [
-      ['PATCH', '/api/products/var-1/barcode', { barcodeSource: 'INTERNAL', barcode: '2001234567890' }],
+    // 1. Restocker CAN add stock & update rack/reorderPoint on assigned branch (and response masks HPP)
+    const beforeQty =
+      bundle.persistentStore
+        .getSnapshot()
+        .stocks.find((s) => s.branchId === 'br-jkt-01' && s.variantId === readyVar.id)
+        ?.physicalQty ?? 0;
+
+    const restockOwnRes = await fetch(`${base}/api/inventory/adjust`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${restockerSess.token}`,
+      },
+      body: JSON.stringify({
+        branchId: 'br-jkt-01',
+        variantId: readyVar.id,
+        qtyDelta: 7,
+        unitCost: '999999.00', // must be ignored for RESTOCKER
+        notes: 'Barang masuk gudang',
+      }),
+    });
+    assert.equal(restockOwnRes.status, 201);
+    const restockData = (await restockOwnRes.json()) as {
+      stock: { physicalQty: number; weightedAvgCost: string };
+      movement: { unitCost: string };
+      journal?: unknown;
+    };
+    assert.equal(restockData.stock.physicalQty, beforeQty + 7);
+    assert.equal(restockData.stock.weightedAvgCost, '0.00');
+    assert.equal(restockData.movement.unitCost, '0.00');
+    assert.equal(restockData.journal, undefined);
+
+    // Restocker CANNOT adjust another branch's stock (400 branch guard)
+    const restockOtherBranchRes = await fetch(`${base}/api/inventory/adjust`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${restockerSess.token}`,
+      },
+      body: JSON.stringify({
+        branchId: 'br-bdg-02',
+        variantId: readyVar.id,
+        qtyDelta: 5,
+      }),
+    });
+    assert.equal(restockOtherBranchRes.status, 400);
+
+    // Restocker CAN update binLocation/reorderPoint on own branch
+    const metaRes = await fetch(`${base}/api/inventory/stock-meta`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${restockerSess.token}`,
+      },
+      body: JSON.stringify({
+        branchId: 'br-jkt-01',
+        variantId: readyVar.id,
+        reorderPoint: 8,
+        binLocation: 'RAK-G02',
+      }),
+    });
+    assert.equal(metaRes.status, 200);
+
+    // Restocker is strictly blocked (403) from orders, reseller orders, barcode edits, and cross-branch transfer
+    const restockerLockedChecks: Array<[string, string, Record<string, unknown>]> = [
+      ['PATCH', `/api/products/${readyVar.id}/barcode`, { barcodeSource: 'INTERNAL', barcode: '2001234567890' }],
       ['PATCH', '/api/orders/ord-1/status', { status: 'PACKED' }],
       ['POST', '/api/orders/ord-1/confirm-payment', { paymentMethod: 'CASH' }],
       ['PATCH', '/api/orders/ord-1/shipping', { shippingCost: '15000.00' }],
-      ['POST', '/api/inventory/adjust', { branchId: 'br-jkt-01', variantId: 'var-1', qtyDelta: 5 }],
-      ['POST', '/api/inventory/transfer', { fromBranchId: 'br-jkt-01', toBranchId: 'br-bdg-02', variantId: 'var-1', qty: 1 }],
+      ['POST', '/api/orders/reseller', { branchId: 'br-jkt-01', customerName: 'X', customerWhatsapp: '0812345678', items: [{ variantId: readyVar.id, qty: 1 }] }],
+      ['POST', '/api/inventory/transfer', { fromBranchId: 'br-jkt-01', toBranchId: 'br-bdg-02', variantId: readyVar.id, qty: 1 }],
     ];
 
-    for (const [method, urlPath, body] of lockedChecks) {
+    for (const [method, urlPath, body] of restockerLockedChecks) {
       const res = await fetch(`${base}${urlPath}`, {
         method,
         headers: {
@@ -773,7 +843,80 @@ test('createApp enforces Restocker RBAC 403 on barcode/order/inventory routes an
       assert.equal(res.status, 403, `Expected 403 for RESTOCKER on ${method} ${urlPath}, got ${res.status}`);
     }
 
-    // Admin creates inquiry and sends ADMIN_KASIR message -> stored as ADMIN_KASIR (not BUYER)
+    // 2. Reseller CAN submit sales orders with automatic wholesale pricing & PENDING status, and sees ONLY own orders
+    const resellerOrderRes = await fetch(`${base}/api/orders/reseller`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${resellerSess.token}`,
+      },
+      body: JSON.stringify({
+        idempotencyKey: 'rsl-test-order-1',
+        branchId: 'br-jkt-01',
+        customerName: 'Pembeli Dropship Ibu Ani',
+        customerWhatsapp: '081299988877',
+        shippingAddress: 'Jl. Sudirman No 10 Jakarta',
+        deliveryMethod: 'STORE_COURIER',
+        paymentMethod: 'BANK_TRANSFER',
+        items: [{ variantId: readyVar.id, qty: 1, tierType: 'RETAIL' }],
+      }),
+    });
+    assert.equal(resellerOrderRes.status, 201);
+    const resellerOrderData = (await resellerOrderRes.json()) as {
+      order: {
+        orderCode: string;
+        status: string;
+        resellerUsername?: string;
+        totalCogs: string;
+        items: Array<{ unitPrice: string }>;
+      };
+    };
+    assert.equal(resellerOrderData.order.status, 'PENDING');
+    assert.equal(resellerOrderData.order.resellerUsername, 'rbac_reseller');
+    assert.equal(resellerOrderData.order.totalCogs, '0.00');
+    assert.equal(resellerOrderData.order.items[0].unitPrice, readyVar.wholesalePrice);
+
+    // Reseller bootstrap ONLY contains their own order (never other customers' seed orders) and masks HPP
+    const resellerBootRes = await fetch(`${base}/api/bootstrap`, {
+      headers: { Authorization: `Bearer ${resellerSess.token}` },
+    });
+    assert.equal(resellerBootRes.status, 200);
+    const resellerBoot = (await resellerBootRes.json()) as {
+      role: string;
+      orders: Array<{ orderCode: string }>;
+      movements: unknown[];
+      journals: unknown[];
+      variants: Array<{ defaultCostPrice: string }>;
+    };
+    assert.equal(resellerBoot.role, 'RESELLER');
+    assert.equal(resellerBoot.orders.length, 1);
+    assert.equal(resellerBoot.orders[0].orderCode, resellerOrderData.order.orderCode);
+    assert.deepEqual(resellerBoot.movements, []);
+    assert.deepEqual(resellerBoot.journals, []);
+    assert.ok(resellerBoot.variants.every((v) => v.defaultCostPrice === '0.00'));
+
+    // Reseller is strictly blocked (403) from stock adjustment, stock meta, POS, and admin order actions
+    const resellerLockedChecks: Array<[string, string, Record<string, unknown>]> = [
+      ['POST', '/api/inventory/adjust', { branchId: 'br-jkt-01', variantId: readyVar.id, qtyDelta: 5 }],
+      ['PATCH', '/api/inventory/stock-meta', { branchId: 'br-jkt-01', variantId: readyVar.id, reorderPoint: 3 }],
+      ['POST', '/api/inventory/transfer', { fromBranchId: 'br-jkt-01', toBranchId: 'br-bdg-02', variantId: readyVar.id, qty: 1 }],
+      ['POST', '/api/orders/manual', { branchId: 'br-jkt-01', customerName: 'X', customerWhatsapp: '0812345678', items: [{ variantId: readyVar.id, qty: 1 }] }],
+      ['PATCH', '/api/orders/ord-1/status', { status: 'PAID' }],
+      ['POST', '/api/orders/ord-1/confirm-payment', { paymentMethod: 'CASH' }],
+    ];
+    for (const [method, urlPath, body] of resellerLockedChecks) {
+      const res = await fetch(`${base}${urlPath}`, {
+        method,
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${resellerSess.token}`,
+        },
+        body: JSON.stringify(body),
+      });
+      assert.equal(res.status, 403, `Expected 403 for RESELLER on ${method} ${urlPath}, got ${res.status}`);
+    }
+
+    // 3. Admin creates inquiry and sends ADMIN_KASIR message -> stored as ADMIN_KASIR
     const createRes = await fetch(`${base}/api/inquiries`, {
       method: 'POST',
       headers: {
@@ -813,13 +956,43 @@ test('createApp enforces Restocker RBAC 403 on barcode/order/inventory routes an
         'Content-Type': 'application/json',
         Authorization: `Bearer ${restockerSess.token}`,
       },
-      body: JSON.stringify({ senderType: 'ADMIN_KASIR', body: 'Halo dari reseller.' }),
+      body: JSON.stringify({ senderType: 'ADMIN_KASIR', body: 'Halo dari gudang.' }),
     });
     assert.equal(spoofRes.status, 200);
     const spoofData = (await spoofRes.json()) as {
       inquiry: { messages: Array<{ senderType: string }> };
     };
     assert.equal(spoofData.inquiry.messages[spoofData.inquiry.messages.length - 1].senderType, 'RESTOCKER');
+
+    // Reseller CANNOT reply to Admin's internal ticket, only to their own ticket
+    const resellerForeignInqRes = await fetch(`${base}/api/inquiries/${createdData.inquiry.id}/messages`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${resellerSess.token}`,
+      },
+      body: JSON.stringify({ senderType: 'RESELLER', body: 'Coba intip tiket internal' }),
+    });
+    assert.equal(resellerForeignInqRes.status, 400);
+
+    const resellerOwnInqRes = await fetch(`${base}/api/inquiries`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${resellerSess.token}`,
+      },
+      body: JSON.stringify({
+        branchId: 'br-jkt-01',
+        sku: readyVar.sku,
+        productName: readyVar.productName,
+        initialMessage: 'Apakah stok aman untuk 10 pcs?',
+      }),
+    });
+    assert.equal(resellerOwnInqRes.status, 201);
+    const resellerOwnInqData = (await resellerOwnInqRes.json()) as {
+      inquiry: { id: string; messages: Array<{ senderType: string }> };
+    };
+    assert.equal(resellerOwnInqData.inquiry.messages[0].senderType, 'RESELLER');
   } finally {
     if (server) {
       await new Promise<void>((resolve) => server!.close(() => resolve()));

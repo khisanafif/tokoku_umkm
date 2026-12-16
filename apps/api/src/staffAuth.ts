@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 
-export type StaffPortalRole = 'ADMIN' | 'KASIR' | 'RESTOCKER';
+export type StaffPortalRole = 'ADMIN' | 'KASIR' | 'RESTOCKER' | 'RESELLER';
 export type StaffAccountStatus = 'ACTIVE' | 'SUSPENDED';
 
 export interface StaffAccountRecord {
@@ -180,6 +180,10 @@ export class StaffAuthStore {
     return Boolean(this.env.RESTOCKER_PASSWORD && this.env.RESTOCKER_PASSWORD.trim().length > 0);
   }
 
+  hasEnvResellerConfigured(): boolean {
+    return Boolean(this.env.RESELLER_PASSWORD && this.env.RESELLER_PASSWORD.trim().length > 0);
+  }
+
   needsInitialSetup(): boolean {
     if (this.hasEnvAdminConfigured()) return false;
     return !this.claimed && this.accounts.size === 0;
@@ -190,6 +194,7 @@ export class StaffAuthStore {
     envAdminConfigured: boolean;
     envKasirConfigured: boolean;
     envRestockerConfigured: boolean;
+    envResellerConfigured: boolean;
     registeredAccountCount: number;
   } {
     return {
@@ -197,6 +202,7 @@ export class StaffAuthStore {
       envAdminConfigured: this.hasEnvAdminConfigured(),
       envKasirConfigured: this.hasEnvKasirConfigured(),
       envRestockerConfigured: this.hasEnvRestockerConfigured(),
+      envResellerConfigured: this.hasEnvResellerConfigured(),
       registeredAccountCount: this.accounts.size,
     };
   }
@@ -220,10 +226,16 @@ export class StaffAuthStore {
     restockerFullName?: string;
     restockerBranchId?: string;
     restockerWhatsapp?: string;
+    resellerUsername?: string;
+    resellerPassword?: string;
+    resellerFullName?: string;
+    resellerBranchId?: string;
+    resellerWhatsapp?: string;
   }): {
     admin: PublicStaffAccount;
     kasir?: PublicStaffAccount;
     restocker?: PublicStaffAccount;
+    reseller?: PublicStaffAccount;
   } {
     if (!this.needsInitialSetup()) {
       throw new Error('Aktivasi awal staf sudah terkunci. Gunakan form login Username & Password.');
@@ -293,7 +305,7 @@ export class StaffAuthStore {
       const restockerRec: StaffAccountRecord = {
         id: `stf-restocker-${Date.now() + 2}`,
         username: restockerUser,
-        fullName: (input.restockerFullName?.trim() || 'Restocker / Reseller Utama').slice(0, 80),
+        fullName: (input.restockerFullName?.trim() || 'Restocker Gudang Utama').slice(0, 80),
         role: 'RESTOCKER',
         branchId: input.restockerBranchId?.trim() || this.getDefaultBranchId(),
         whatsappNumber: normalizeWhatsapp(input.restockerWhatsapp) || '628129002022',
@@ -306,6 +318,32 @@ export class StaffAuthStore {
       restockerPublic = this.toPublicAccount(restockerRec);
     }
 
+    let resellerPublic: PublicStaffAccount | undefined;
+    if (input.resellerUsername?.trim() && input.resellerPassword) {
+      const resellerUser = normalizeUsername(input.resellerUsername);
+      if (resellerUser.length < 3 || staged.has(resellerUser)) {
+        throw new Error('Username Reseller minimal 3 karakter dan harus berbeda dari akun lain.');
+      }
+      if (input.resellerPassword.length < 6) {
+        throw new Error('Password Reseller minimal 6 karakter.');
+      }
+      const resellerCred = hashPassword(input.resellerPassword);
+      const resellerRec: StaffAccountRecord = {
+        id: `stf-reseller-${Date.now() + 3}`,
+        username: resellerUser,
+        fullName: (input.resellerFullName?.trim() || 'Reseller Mitra Utama').slice(0, 80),
+        role: 'RESELLER',
+        branchId: input.resellerBranchId?.trim() || this.getDefaultBranchId(),
+        whatsappNumber: normalizeWhatsapp(input.resellerWhatsapp) || '628129002033',
+        status: 'ACTIVE',
+        passwordSalt: resellerCred.salt,
+        passwordHash: resellerCred.hash,
+        createdAt: new Date().toISOString(),
+      };
+      staged.set(resellerUser, resellerRec);
+      resellerPublic = this.toPublicAccount(resellerRec);
+    }
+
     for (const [k, v] of staged.entries()) {
       this.accounts.set(k, v);
     }
@@ -316,11 +354,12 @@ export class StaffAuthStore {
       admin: this.toPublicAccount(adminRec),
       kasir: kasirPublic,
       restocker: restockerPublic,
+      reseller: resellerPublic,
     };
   }
 
   /**
-   * Allows an authenticated ADMIN to provision new ADMIN, KASIR, or RESTOCKER accounts.
+   * Allows an authenticated ADMIN to provision new ADMIN, KASIR, RESTOCKER, or RESELLER accounts.
    */
   private getEnvAdminUsername(): string {
     return normalizeUsername(this.env.ADMIN_USERNAME || '') || 'admin';
@@ -334,10 +373,15 @@ export class StaffAuthStore {
     return normalizeUsername(this.env.RESTOCKER_USERNAME || '') || 'restocker';
   }
 
+  private getEnvResellerUsername(): string {
+    return normalizeUsername(this.env.RESELLER_USERNAME || '') || 'reseller';
+  }
+
   private isReservedEnvUsername(username: string): boolean {
     if (this.hasEnvAdminConfigured() && username === this.getEnvAdminUsername()) return true;
     if (this.hasEnvKasirConfigured() && username === this.getEnvKasirUsername()) return true;
     if (this.hasEnvRestockerConfigured() && username === this.getEnvRestockerUsername()) return true;
+    if (this.hasEnvResellerConfigured() && username === this.getEnvResellerUsername()) return true;
     return false;
   }
 
@@ -487,8 +531,23 @@ export class StaffAuthStore {
         list.push({
           id: 'env-restocker',
           username: envRestockerUser,
-          fullName: 'Restocker / Reseller (Env)',
+          fullName: 'Restocker Gudang (Env)',
           role: 'RESTOCKER',
+          branchId: this.getDefaultBranchId(),
+          whatsappNumber: '',
+          status: 'ACTIVE',
+          createdAt: new Date().toISOString(),
+        });
+      }
+    }
+    if (this.hasEnvResellerConfigured()) {
+      const envResellerUser = this.getEnvResellerUsername();
+      if (!list.some((a) => a.username === envResellerUser)) {
+        list.push({
+          id: 'env-reseller',
+          username: envResellerUser,
+          fullName: 'Reseller Mitra (Env)',
+          role: 'RESELLER',
           branchId: this.getDefaultBranchId(),
           whatsappNumber: '',
           status: 'ACTIVE',
@@ -539,7 +598,7 @@ export class StaffAuthStore {
       }
     }
 
-    // 3. Environment-configured Restocker
+    // 3. Environment-configured Restocker (Petugas Stok Gudang)
     if (this.hasEnvRestockerConfigured()) {
       const envRestockerUser = this.getEnvRestockerUsername();
       if (
@@ -549,8 +608,26 @@ export class StaffAuthStore {
         return this.issueSession({
           accountId: 'env-restocker',
           username: envRestockerUser,
-          fullName: 'Restocker / Reseller Utama',
+          fullName: 'Restocker Gudang Utama',
           role: 'RESTOCKER',
+          branchId: this.getDefaultBranchId(),
+          whatsappNumber: '',
+        });
+      }
+    }
+
+    // 4. Environment-configured Reseller (Penjual / Mitra Reseller)
+    if (this.hasEnvResellerConfigured()) {
+      const envResellerUser = this.getEnvResellerUsername();
+      if (
+        safeComparePlain(username, envResellerUser) &&
+        safeComparePlain(password, this.env.RESELLER_PASSWORD!.trim())
+      ) {
+        return this.issueSession({
+          accountId: 'env-reseller',
+          username: envResellerUser,
+          fullName: 'Reseller Mitra Utama',
+          role: 'RESELLER',
           branchId: this.getDefaultBranchId(),
           whatsappNumber: '',
         });
@@ -659,7 +736,10 @@ export class StaffAuthStore {
         typeof parsed.aid !== 'string' ||
         typeof parsed.u !== 'string' ||
         typeof parsed.n !== 'string' ||
-        (parsed.r !== 'ADMIN' && parsed.r !== 'KASIR' && parsed.r !== 'RESTOCKER') ||
+        (parsed.r !== 'ADMIN' &&
+          parsed.r !== 'KASIR' &&
+          parsed.r !== 'RESTOCKER' &&
+          parsed.r !== 'RESELLER') ||
         typeof parsed.b !== 'string' ||
         typeof parsed.w !== 'string' ||
         typeof parsed.exp !== 'number'
