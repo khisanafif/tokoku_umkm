@@ -10,6 +10,7 @@ import type {
 } from '@tokoku/shared/types';
 import { compressImageFileToDataUrl } from '../lib/imageUpload';
 import { apiUrl } from '../lib/apiClient';
+import { ConfirmDialog } from './ConfirmDialog';
 
 export interface ResetDemoStorePayload {
   storeName: string;
@@ -24,6 +25,8 @@ export interface ResetDemoStorePayload {
 interface StoreSettingsViewProps {
   settings: StoreSettings;
   staffToken?: string;
+  durablePersistence?: boolean;
+  hasDemoProducts?: boolean;
   onBackupRestored?: () => Promise<void> | void;
   onSaveSettings: (
     patch: Partial<
@@ -33,7 +36,9 @@ interface StoreSettingsViewProps {
       enabledPriceTiers?: Partial<EnabledPriceTiersConfig>;
     }
   ) => Promise<StoreSettings>;
-  onResetDemoStore?: (payload: ResetDemoStorePayload) => Promise<void>;
+  onResetDemoStore?: (
+    payload: ResetDemoStorePayload
+  ) => Promise<{ durablePersistence: boolean } | void>;
 }
 
 const PAYMENT_OPTIONS: Array<{
@@ -53,6 +58,8 @@ const PAYMENT_OPTIONS: Array<{
 export function StoreSettingsView({
   settings,
   staffToken,
+  durablePersistence = true,
+  hasDemoProducts = false,
   onBackupRestored,
   onSaveSettings,
   onResetDemoStore,
@@ -105,18 +112,21 @@ export function StoreSettingsView({
   const [saving, setSaving] = useState(false);
   const [backupBusy, setBackupBusy] = useState(false);
   const [restoreBusy, setRestoreBusy] = useState(false);
+  const [pendingRestoreFile, setPendingRestoreFile] = useState<File | null>(null);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const handleRestoreBackupFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleRestoreBackupFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file || !staffToken) return;
+    setPendingRestoreFile(file);
+  };
 
-    const confirmed = window.confirm(
-      `Pulihkan data toko dari file "${file.name}"?\n\nData produk, stok, pesanan, dan jurnal saat ini akan diganti dengan isi file backup (akun login staf tetap aman).`
-    );
-    if (!confirmed) return;
+  const executeRestoreBackup = async () => {
+    const file = pendingRestoreFile;
+    setPendingRestoreFile(null);
+    if (!file || !staffToken) return;
 
     setRestoreBusy(true);
     setErrorMsg(null);
@@ -161,7 +171,7 @@ export function StoreSettingsView({
         headers: { Authorization: `Bearer ${staffToken}` },
       });
       if (!res.ok) throw new Error('Gagal mengunduh cadangan data dari server.');
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       const json = JSON.stringify(data, null, 2);
       const blob = new Blob([json], { type: 'application/json;charset=utf-8;' });
       const url = URL.createObjectURL(blob);
@@ -241,7 +251,7 @@ export function StoreSettingsView({
     }
     setResetBusy(true);
     try {
-      await onResetDemoStore({
+      const res = await onResetDemoStore({
         storeName: resetStoreName.trim(),
         branchName: resetBranchName.trim(),
         branchCity: resetBranchCity.trim(),
@@ -250,9 +260,16 @@ export function StoreSettingsView({
         bankAccountInfo: resetBankInfo.trim() || undefined,
       });
       setShowResetBox(false);
-      const okMsg = `Toko "${resetStoreName.trim()}" siap dipakai! Seluruh data demo sudah dibersihkan secara permanen dan verifikasi pembayaran manual diaktifkan.`;
-      setResetNotice(okMsg);
-      setSavedNotice(okMsg);
+      if (res && res.durablePersistence === false) {
+        const warnMsg =
+          'Data demo dibersihkan sementara di memori, TETAPI backend Vercel belum terhubung ke database Postgres (DATABASE_URL). Data akan kembali ke demo saat refresh sampai Neon/Supabase Postgres dihubungkan di Storage Vercel.';
+        setResetError(warnMsg);
+        setErrorMsg(warnMsg);
+      } else {
+        const okMsg = `Toko "${resetStoreName.trim()}" siap dipakai! Seluruh data demo sudah dibersihkan secara permanen dan verifikasi pembayaran manual diaktifkan.`;
+        setResetNotice(okMsg);
+        setSavedNotice(okMsg);
+      }
     } catch (err) {
       const errText = err instanceof Error ? err.message : 'Gagal mereset data demo.';
       setResetError(errText);
@@ -266,6 +283,11 @@ export function StoreSettingsView({
     e.preventDefault();
     setErrorMsg(null);
     setSavedNotice(null);
+
+    if (storeName.trim().length < 2) {
+      setErrorMsg('Nama toko minimal 2 karakter.');
+      return;
+    }
 
     const anyPaymentEnabled = Object.values(enabledPaymentMethods).some(Boolean);
     if (!anyPaymentEnabled) {
@@ -298,9 +320,10 @@ export function StoreSettingsView({
     if (
       freeShippingRadiusKm.trim() === '' ||
       !Number.isFinite(freeRadiusNum) ||
-      freeRadiusNum < 0
+      freeRadiusNum < 0 ||
+      freeRadiusNum > 500
     ) {
-      setErrorMsg('Radius gratis ongkir harus berupa angka valid minimal 0.');
+      setErrorMsg('Radius gratis ongkir harus di antara 0 sampai 500 km.');
       return;
     }
     if (
@@ -450,7 +473,7 @@ export function StoreSettingsView({
             />
           </div>
 
-          <div className="flex items-center justify-between gap-3 bg-slate-50 border border-slate-200 rounded-md p-3">
+          <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-50 border border-slate-200 rounded-md p-3">
             <div className="space-y-1">
               <div className="text-xs font-medium text-slate-800">Gambar QRIS Statis Toko (Opsional)</div>
               <div className="flex items-center gap-2">
@@ -515,7 +538,7 @@ export function StoreSettingsView({
             </span>
           </label>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label htmlFor="set-tax-name" className="block text-xs font-medium text-slate-700 mb-1">
                 Label Pajak
@@ -759,28 +782,84 @@ export function StoreSettingsView({
 
       {/* Mulai Toko Baru / Bersihkan Data Demo */}
       {onResetDemoStore && (
-        <section className="bg-amber-50/70 border border-amber-200 rounded-lg p-5 space-y-4">
+        <section
+          className={`border rounded-lg p-5 space-y-4 ${
+            settings.demoCleared && !hasDemoProducts
+              ? 'bg-emerald-50/60 border-emerald-200'
+              : 'bg-amber-50/70 border-amber-200'
+          }`}
+        >
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-start gap-2.5">
-              <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+              {settings.demoCleared && !hasDemoProducts ? (
+                <CheckCircle2 className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
+              ) : (
+                <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+              )}
               <div>
-                <h2 className="text-base font-semibold text-amber-950">
-                  Mulai Toko Sendiri (Hapus Data Contoh)
+                <h2
+                  className={`text-base font-semibold ${
+                    settings.demoCleared && !hasDemoProducts
+                      ? 'text-emerald-950'
+                      : 'text-amber-950'
+                  }`}
+                >
+                  {settings.demoCleared && !hasDemoProducts
+                    ? `Toko "${settings.storeName}" Aktif (Data Contoh Sudah Dihapus)`
+                    : 'Mulai Toko Sendiri (Hapus Data Contoh)'}
                 </h2>
-                <p className="text-xs text-amber-800 mt-0.5">
-                  Bersihkan seluruh produk kopi demo, cabang contoh, dan transaksi dummy agar toko siap dipakai operasional UMKM nyata. Akun staf tetap aman dan diarahkan ke cabang utama baru.
+                <p
+                  className={`text-xs mt-0.5 ${
+                    settings.demoCleared && !hasDemoProducts
+                      ? 'text-emerald-800'
+                      : 'text-amber-800'
+                  }`}
+                >
+                  {settings.demoCleared && !hasDemoProducts
+                    ? 'Seluruh produk dan transaksi contoh sudah dibersihkan. Anda bisa langsung menambah produk dan melayani pelanggan. Gunakan tombol di kanan hanya jika ingin menghapus ulang semua data dari nol.'
+                    : 'Bersihkan seluruh produk kopi demo, cabang contoh, dan transaksi dummy agar toko siap dipakai operasional UMKM nyata. Akun staf tetap aman dan diarahkan ke cabang utama baru.'}
                 </p>
               </div>
             </div>
             <button
               type="button"
-              onClick={() => setShowResetBox((v) => !v)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-amber-950 bg-white border border-amber-300 hover:bg-amber-100 rounded-md whitespace-nowrap"
+              onClick={() => {
+                setShowResetBox((prev) => {
+                  const next = !prev;
+                  if (next) {
+                    if (!resetStoreName.trim() && settings.storeName && settings.storeName !== 'Tokoku UMKM') {
+                      setResetStoreName(settings.storeName);
+                    }
+                    if (!resetWhatsapp.trim() && settings.storeWhatsapp) {
+                      setResetWhatsapp(settings.storeWhatsapp);
+                    }
+                    if (!resetBankInfo.trim() && settings.bankAccountInfo) {
+                      setResetBankInfo(settings.bankAccountInfo);
+                    }
+                  }
+                  return next;
+                });
+              }}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-white border rounded-md whitespace-nowrap ${
+                settings.demoCleared && !hasDemoProducts
+                  ? 'text-slate-700 border-slate-300 hover:bg-slate-50'
+                  : 'text-amber-950 border-amber-300 hover:bg-amber-100'
+              }`}
             >
               <RotateCcw className="w-3.5 h-3.5" />
-              {showResetBox ? 'Tutup Form' : 'Atur Toko Baru'}
+              {showResetBox
+                ? 'Tutup Form'
+                : settings.demoCleared && !hasDemoProducts
+                  ? 'Reset Ulang Toko'
+                  : 'Atur Toko Baru'}
             </button>
           </div>
+
+          {!durablePersistence && (
+            <div className="bg-red-50 border border-red-200 rounded-lg p-3 text-xs text-red-900">
+              <strong>Perhatian:</strong> Server backend belum terhubung ke database permanen (<code>DATABASE_URL</code> belum diset di Vercel). Jika Anda membersihkan data demo sekarang, data akan kembali muncul setelah refresh/cold-start. Hubungkan Neon/Supabase Postgres di Vercel Storage lalu Redeploy backend terlebih dahulu.
+            </div>
+          )}
 
           {resetNotice && (
             <div className="bg-teal-50 border border-teal-200 rounded-lg p-3 text-xs text-teal-900 flex items-center gap-2">
@@ -801,10 +880,11 @@ export function StoreSettingsView({
               )}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                  <label htmlFor="reset-store-name" className="block text-xs font-medium text-slate-700 mb-1">
                     Nama Toko Usaha Anda *
                   </label>
                   <input
+                    id="reset-store-name"
                     type="text"
                     required
                     minLength={2}
@@ -815,10 +895,11 @@ export function StoreSettingsView({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                  <label htmlFor="reset-wa" className="block text-xs font-medium text-slate-700 mb-1">
                     Nomor WhatsApp Toko *
                   </label>
                   <input
+                    id="reset-wa"
                     type="text"
                     required
                     minLength={6}
@@ -829,10 +910,11 @@ export function StoreSettingsView({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                  <label htmlFor="reset-branch-name" className="block text-xs font-medium text-slate-700 mb-1">
                     Nama Cabang Utama *
                   </label>
                   <input
+                    id="reset-branch-name"
                     type="text"
                     required
                     minLength={2}
@@ -843,10 +925,11 @@ export function StoreSettingsView({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                  <label htmlFor="reset-branch-city" className="block text-xs font-medium text-slate-700 mb-1">
                     Kota / Kabupaten *
                   </label>
                   <input
+                    id="reset-branch-city"
                     type="text"
                     required
                     minLength={2}
@@ -858,10 +941,11 @@ export function StoreSettingsView({
                 </div>
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
+                <label htmlFor="reset-branch-addr" className="block text-xs font-medium text-slate-700 mb-1">
                   Alamat Lengkap Cabang Utama *
                 </label>
                 <input
+                  id="reset-branch-addr"
                   type="text"
                   required
                   minLength={4}
@@ -872,10 +956,11 @@ export function StoreSettingsView({
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
+                <label htmlFor="reset-bank-info" className="block text-xs font-medium text-slate-700 mb-1">
                   Info Rekening Bank (Opsional)
                 </label>
                 <input
+                  id="reset-bank-info"
                   type="text"
                   value={resetBankInfo}
                   onChange={(e) => setResetBankInfo(e.target.value)}
@@ -907,6 +992,16 @@ export function StoreSettingsView({
           )}
         </section>
       )}
+
+      <ConfirmDialog
+        open={Boolean(pendingRestoreFile)}
+        title={`Pulihkan backup "${pendingRestoreFile?.name ?? ''}"?`}
+        description="Data produk, stok, pesanan, voucher, pelanggan, dan pembukuan saat ini akan diganti dengan isi file backup. Akun login staf Anda tetap aman."
+        confirmLabel="Ya, Pulihkan Data"
+        tone="warning"
+        onCancel={() => setPendingRestoreFile(null)}
+        onConfirm={() => void executeRestoreBackup()}
+      />
     </div>
   );
 }

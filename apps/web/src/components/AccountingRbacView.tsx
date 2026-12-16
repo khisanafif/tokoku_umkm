@@ -14,7 +14,8 @@ import {
   X,
 } from 'lucide-react';
 import { JournalStatus, OrderStatus } from '@tokoku/shared/enums';
-import { decAdd, decCompare, formatIDR, type DecimalStr } from '@tokoku/shared/decimal';
+import { decAdd, decCompare, decSum, formatIDR, type DecimalStr } from '@tokoku/shared/decimal';
+import { parseRupiahToDecimalStr } from '../lib/formatInput';
 import {
   buildBalanceSheetSummary,
   buildIncomeStatement,
@@ -190,13 +191,27 @@ export function AccountingRbacView({
   const expenseByCategory = useMemo(() => {
     const map = new Map<string, DecimalStr>();
     for (const exp of operatingExpenseEntries) {
-      const cat = exp.referenceId || 'Lainnya';
+      let cat = exp.expenseCategory?.trim() || '';
+      if (!cat) {
+        const lineMatch = exp.lines[0]?.accountName?.match(/\(([^)]+)\)/);
+        if (lineMatch?.[1]) {
+          cat = lineMatch[1].trim();
+        } else {
+          const descMatch = exp.description.match(/^Pengeluaran\s+(?:Operasional\s+\[)?([^:\]]+)/i);
+          cat = descMatch?.[1]?.trim() || 'Operasional Lainnya';
+        }
+      }
       map.set(cat, decAdd(map.get(cat) ?? '0.00', exp.totalDebit));
     }
     return Array.from(map.entries())
       .map(([category, amount]) => ({ category, amount }))
       .sort((a, b) => decCompare(b.amount, a.amount));
   }, [operatingExpenseEntries]);
+
+  const scopedAuditLogs = useMemo(() => {
+    if (selectedBranchId === 'ALL') return auditLogs;
+    return auditLogs.filter((log) => log.branchId === selectedBranchId || log.branchId === 'ALL');
+  }, [auditLogs, selectedBranchId]);
 
   const filteredJournals = useMemo(() => {
     const q = journalSearch.trim().toLowerCase();
@@ -226,10 +241,12 @@ export function AccountingRbacView({
 
   const handlePrintReport = () => {
     document.body.classList.add('print-mode-report');
-    window.print();
-    window.setTimeout(() => {
+    const cleanup = () => {
       document.body.classList.remove('print-mode-report');
-    }, 500);
+      window.removeEventListener('afterprint', cleanup);
+    };
+    window.addEventListener('afterprint', cleanup);
+    window.print();
   };
 
   const handleExportIncomeCsv = () => {
@@ -272,13 +289,17 @@ export function AccountingRbacView({
   const handleExpenseSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!onRecordExpense) return;
-    const numeric = Number(expAmount.replace(/[^0-9]/g, ''));
+    const amountStr = parseRupiahToDecimalStr(expAmount);
     const targetBranch =
       selectedBranchId !== 'ALL' ? selectedBranchId : expBranchId || branches[0]?.id || '';
-    if (!targetBranch || !numeric || numeric <= 0 || !expDescription.trim()) {
+    if (
+      !targetBranch ||
+      decCompare(amountStr, '0.00') <= 0 ||
+      expDescription.trim().length < 2
+    ) {
       setFeedback({
         type: 'error',
-        message: 'Lengkapi cabang, nominal pengeluaran (> 0), dan keterangan.',
+        message: 'Lengkapi cabang, nominal pengeluaran (> Rp 0), dan keterangan minimal 2 karakter.',
       });
       return;
     }
@@ -289,7 +310,7 @@ export function AccountingRbacView({
         branchId: targetBranch,
         category: expCategory,
         description: expDescription.trim(),
-        amount: numeric.toFixed(2),
+        amount: amountStr,
         paymentSource: expSource,
       });
       setExpAmount('');
@@ -297,7 +318,7 @@ export function AccountingRbacView({
       setExpOpen(false);
       setFeedback({
         type: 'success',
-        message: `Pengeluaran ${expCategory} sebesar ${formatIDR(numeric.toFixed(2))} dicatat & langsung memengaruhi Laba Bersih.`,
+        message: `Pengeluaran ${expCategory} sebesar ${formatIDR(amountStr)} dicatat & langsung memengaruhi Laba Bersih.`,
       });
     } catch (err) {
       setFeedback({
@@ -391,8 +412,11 @@ export function AccountingRbacView({
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Cabang</label>
+              <label htmlFor="exp-branch" className="block text-xs font-medium text-slate-700 mb-1">
+                Cabang
+              </label>
               <select
+                id="exp-branch"
                 value={selectedBranchId !== 'ALL' ? selectedBranchId : expBranchId}
                 disabled={selectedBranchId !== 'ALL'}
                 onChange={(e) => setExpBranchId(e.target.value)}
@@ -406,8 +430,11 @@ export function AccountingRbacView({
               </select>
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Kategori</label>
+              <label htmlFor="exp-category" className="block text-xs font-medium text-slate-700 mb-1">
+                Kategori
+              </label>
               <select
+                id="exp-category"
                 value={expCategory}
                 onChange={(e) => setExpCategory(e.target.value)}
                 className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-md"
@@ -422,22 +449,28 @@ export function AccountingRbacView({
               </select>
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Sumber Dana</label>
+              <label htmlFor="exp-source" className="block text-xs font-medium text-slate-700 mb-1">
+                Sumber Dana
+              </label>
               <select
+                id="exp-source"
                 value={expSource}
                 onChange={(e) => setExpSource(e.target.value as 'CASH' | 'BANK')}
                 className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-md"
               >
-                <option value="CASH">Kas Tunai (1101)</option>
-                <option value="BANK">Rekening Bank (1102)</option>
+                <option value="CASH">Kas Tunai (Laci Toko)</option>
+                <option value="BANK">Rekening Bank</option>
               </select>
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Nominal (Rp)</label>
+              <label htmlFor="exp-amount" className="block text-xs font-medium text-slate-700 mb-1">
+                Nominal (Rp)
+              </label>
               <input
-                type="number"
+                id="exp-amount"
+                type="text"
+                inputMode="numeric"
                 required
-                min="1"
                 value={expAmount}
                 onChange={(e) => setExpAmount(e.target.value)}
                 placeholder="Contoh: 150000"
@@ -446,9 +479,14 @@ export function AccountingRbacView({
             </div>
           </div>
           <div className="flex flex-col sm:flex-row gap-2.5">
+            <label htmlFor="exp-desc" className="sr-only">
+              Keterangan Pengeluaran
+            </label>
             <input
+              id="exp-desc"
               type="text"
               required
+              minLength={2}
               maxLength={180}
               value={expDescription}
               onChange={(e) => setExpDescription(e.target.value)}
@@ -890,7 +928,7 @@ export function AccountingRbacView({
                   </h2>
                 </div>
                 <span className="text-xs font-mono font-semibold text-amber-800">
-                  {formatIDR(balanceSheet.codReceivable)}
+                  {formatIDR(decSum(unpaidOrders.map((o) => o.remainingBalance)))}
                 </span>
               </div>
               {unpaidOrders.length === 0 ? (
@@ -1091,15 +1129,15 @@ export function AccountingRbacView({
                 </button>
               ))}
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="relative">
+            <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+              <div className="relative flex-1 sm:flex-none">
                 <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
                   value={journalSearch}
                   onChange={(e) => setJournalSearch(e.target.value)}
                   placeholder="Cari no. jurnal / COA / ket..."
-                  className="pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-md w-52 focus:outline-none focus:ring-2 focus:ring-teal-600"
+                  className="pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-md w-full sm:w-56 focus:outline-none focus:ring-2 focus:ring-teal-600"
                 />
               </div>
               <button
@@ -1200,14 +1238,14 @@ export function AccountingRbacView({
                 Rekam Jejak Aktivitas (Audit Trail)
               </h2>
               <span className="text-xs font-mono text-slate-500">
-                {auditLogs.length} catatan tersimpan
+                {scopedAuditLogs.length} catatan tersimpan
               </span>
             </div>
-            {auditLogs.length === 0 ? (
-              <div className="p-6 text-xs text-slate-500">Belum ada aktivitas tercatat.</div>
+            {scopedAuditLogs.length === 0 ? (
+              <div className="p-6 text-xs text-slate-500">Belum ada aktivitas tercatat pada filter cabang ini.</div>
             ) : (
               <div className="divide-y divide-slate-100">
-                {auditLogs.slice(0, 25).map((log) => (
+                {scopedAuditLogs.slice(0, 30).map((log) => (
                   <div
                     key={log.id}
                     className="px-5 py-3 flex flex-wrap justify-between gap-2 text-xs"
@@ -1217,8 +1255,12 @@ export function AccountingRbacView({
                       {' · '}
                       <span className="text-slate-700">{log.summary}</span>
                     </div>
-                    <div className="text-slate-500 font-mono">
-                      {log.actorName} ({log.actorRole})
+                    <div className="text-slate-500 font-mono whitespace-nowrap">
+                      {log.actorName} ({log.actorRole}) ·{' '}
+                      {new Date(log.createdAt).toLocaleString('id-ID', {
+                        dateStyle: 'short',
+                        timeStyle: 'short',
+                      })}
                     </div>
                   </div>
                 ))}

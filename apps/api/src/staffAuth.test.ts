@@ -283,4 +283,74 @@ test('POST /api/staff/setup is blocked in production unless a valid STAFF_SETUP_
   }
 });
 
+test('StaffAuthStore enforces live suspension, branch updates, env username collision guard, and ignores bogus revocations', () => {
+  const sharedEnv = {
+    STAFF_SESSION_SECRET: 'live-check-hmac-secret-2026',
+    ADMIN_USERNAME: 'owner_env',
+    ADMIN_PASSWORD: 'OwnerEnvPassword#1',
+  };
+  let persisted: { claimed: boolean; accounts: any[]; revokedTokens: string[] } = {
+    claimed: false,
+    accounts: [],
+    revokedTokens: [],
+  };
+
+  const store = new StaffAuthStore({
+    env: sharedEnv,
+    onPersist: (snap) => {
+      persisted = {
+        claimed: snap.claimed,
+        accounts: snap.accounts,
+        revokedTokens: snap.revokedTokens ?? [],
+      };
+    },
+  });
+
+  // Creating a DB account colliding with env username must be rejected
+  assert.throws(
+    () =>
+      store.createStaffAccount({
+        username: 'owner_env',
+        password: 'AnotherPassword#1',
+        fullName: 'Duplicate Owner',
+        role: 'KASIR',
+        branchId: 'br-jkt-01',
+      }),
+    /sudah digunakan/i
+  );
+
+  const kasir = store.createStaffAccount({
+    username: 'kasir_live',
+    password: 'KasirLive#123',
+    fullName: 'Kasir Live',
+    role: 'KASIR',
+    branchId: 'br-jkt-01',
+  });
+  const sess = store.authenticate('kasir_live', 'KasirLive#123');
+  assert.ok(sess);
+
+  // Branch reassignment immediately reflects on existing cached token
+  store.updateStaffAccount(kasir.id, { branchId: 'br-bdg-01' });
+  const afterMove = store.verifyBearerToken(sess.token);
+  assert.ok(afterMove);
+  assert.equal(afterMove.branchId, 'br-bdg-01');
+
+  // Suspending account invalidates both warm cache and cold-start HMAC verification
+  store.updateStaffAccount(kasir.id, { status: 'SUSPENDED' });
+  assert.equal(store.verifyBearerToken(sess.token), null);
+
+  const coldStore = new StaffAuthStore({
+    env: sharedEnv,
+    initialAccounts: persisted.accounts,
+    initialClaimed: persisted.claimed,
+    initialRevokedTokens: persisted.revokedTokens,
+  });
+  assert.equal(coldStore.verifyBearerToken(sess.token), null);
+
+  // Revoking random unauthenticated garbage tokens must not grow revokedTokens
+  const beforeRevokedCount = persisted.revokedTokens.length;
+  store.revokeToken('not-a-valid-token-at-all');
+  assert.equal(persisted.revokedTokens.length, beforeRevokedCount);
+});
+
 

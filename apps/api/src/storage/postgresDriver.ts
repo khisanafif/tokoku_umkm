@@ -21,6 +21,20 @@ async function ensureStoreStateTable(): Promise<void> {
   tableEnsured = true;
 }
 
+function parseJsonbData<TState extends object>(rawData: unknown): Partial<TState> | null {
+  if (!rawData) return null;
+  if (typeof rawData === 'string') {
+    return JSON.parse(rawData) as Partial<TState>;
+  }
+  if (Buffer.isBuffer(rawData)) {
+    return JSON.parse(rawData.toString('utf8')) as Partial<TState>;
+  }
+  if (typeof rawData === 'object') {
+    return rawData as Partial<TState>;
+  }
+  return null;
+}
+
 export class PostgresStoreDriver<TState extends object> {
   constructor(
     private readonly createSeed: () => TState,
@@ -35,13 +49,7 @@ export class PostgresStoreDriver<TState extends object> {
       `SELECT "data" FROM "store_state" WHERE "id" = 1 LIMIT 1`
     );
 
-    const rawData = rows[0]?.data;
-    const parsedData =
-      typeof rawData === 'string'
-        ? (JSON.parse(rawData) as Partial<TState>)
-        : rawData && typeof rawData === 'object'
-          ? (rawData as Partial<TState>)
-          : null;
+    const parsedData = parseJsonbData<TState>(rows[0]?.data);
     if (rows.length > 0 && parsedData) {
       return this.normalize(parsedData);
     }
@@ -58,8 +66,9 @@ export class PostgresStoreDriver<TState extends object> {
     const afterInsert = await prisma.$queryRawUnsafe<Array<{ data: unknown }>>(
       `SELECT "data" FROM "store_state" WHERE "id" = 1 LIMIT 1`
     );
-    if (afterInsert.length > 0 && afterInsert[0]?.data && typeof afterInsert[0].data === 'object') {
-      return this.normalize(afterInsert[0].data as Partial<TState>);
+    const afterParsed = parseJsonbData<TState>(afterInsert[0]?.data);
+    if (afterInsert.length > 0 && afterParsed) {
+      return this.normalize(afterParsed);
     }
     return seeded;
   }
@@ -89,13 +98,7 @@ export class PostgresStoreDriver<TState extends object> {
           `SELECT "data", "version" FROM "store_state" WHERE "id" = 1 FOR UPDATE`
         );
 
-        const lockedRaw = lockedRows[0]?.data;
-        const lockedParsed =
-          typeof lockedRaw === 'string'
-            ? (JSON.parse(lockedRaw) as Partial<TState>)
-            : lockedRaw && typeof lockedRaw === 'object'
-              ? (lockedRaw as Partial<TState>)
-              : null;
+        const lockedParsed = parseJsonbData<TState>(lockedRows[0]?.data);
         const current =
           lockedRows.length > 0 && lockedParsed
             ? this.normalize(lockedParsed)

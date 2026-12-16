@@ -278,3 +278,63 @@ test('buildIncomeStatement separates operatingExpense (6101) and filterItemsByDa
   assert.equal(bs.cashDrawer, '150000.00');
   assert.ok(Number(bs.bankAndGateway) > 0);
 });
+
+test('CSV preserves pure negative numbers while escaping dangerous formulas, and date range rejects impossible calendar dates', () => {
+  const lossOnlyJournal: JournalEntryItem = {
+    id: 'j-neg-loss',
+    journalNumber: 'JV-NEG-1',
+    branchId: 'br-jkt-01',
+    branchName: 'Cabang Jakarta',
+    referenceType: 'OPERATING_EXPENSE',
+    referenceId: 'EXP-NEG',
+    status: JournalStatus.POSTED,
+    description: '-FORMULA_TEST',
+    totalDebit: '50000.00',
+    totalCredit: '50000.00',
+    entryDate: '2026-12-14T08:00:00.000Z',
+    lines: [
+      {
+        accountCode: '6101',
+        accountName: 'Beban Operasional',
+        accountType: AccountType.EXPENSE,
+        debit: '50000.00',
+        credit: '0.00',
+        memo: 'Sewa',
+      },
+      {
+        accountCode: '1101',
+        accountName: 'Kas',
+        accountType: AccountType.ASSET,
+        debit: '0.00',
+        credit: '50000.00',
+        memo: 'Bayar',
+      },
+    ],
+  };
+  const pl = buildIncomeStatement([lossOnlyJournal]);
+  assert.equal(pl.netProfit, '-50000.00');
+  const plCsv = buildIncomeStatementCsv(pl, 'Toko Tes');
+  assert.ok(plCsv.includes('Laba Bersih,-50000.00'), 'Negative number must remain numeric in CSV');
+
+  const jvCsv = buildJournalCsv([lossOnlyJournal]);
+  assert.ok(jvCsv.includes("'-FORMULA_TEST"), 'Formula string starting with minus must still be escaped');
+
+  const now = new Date(2026, 11, 14, 12, 0, 0);
+  const items = [
+    { id: 'today', date: new Date(2026, 11, 14, 9, 0, 0).toISOString() },
+    { id: 'tomorrow', date: new Date(2026, 11, 15, 9, 0, 0).toISOString() },
+    { id: 'feb28', date: new Date(2026, 1, 28, 10, 0, 0).toISOString() },
+  ];
+  assert.deepEqual(
+    filterItemsByDateRange(items, (i) => i.date, 'TODAY', now).map((i) => i.id),
+    ['today']
+  );
+  // Impossible date 2026-02-31 must NOT roll over to March 3
+  assert.deepEqual(
+    filterItemsByDateRange(items, (i) => i.date, 'CUSTOM', now, {
+      startDate: '2026-02-31',
+      endDate: '2026-02-31',
+    }).map((i) => i.id),
+    []
+  );
+});

@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Check,
   CheckCircle2,
   Clock,
   Coffee,
+  Copy,
   Gauge,
   Loader2,
   LocateFixed,
@@ -16,6 +18,7 @@ import {
   Search,
   ShoppingBag,
   Sparkles,
+  Tag,
   Trash2,
   Truck,
   X,
@@ -41,6 +44,7 @@ import {
   calculateGatewayFee,
   calculateOptionalTax,
   calculateUmkmShippingFee,
+  calculateVoucherDiscount,
   DEFAULT_STORE_SETTINGS,
   filterOrdersForCustomer,
   isPaymentMethodEnabled,
@@ -54,12 +58,15 @@ import type {
   CartItem,
   DeliveryMethod,
   OrderItemRecord,
+  PoPaymentPolicy,
   ProductVariantItem,
   StoreSettings,
+  VoucherItem,
 } from '@tokoku/shared/types';
 import { OrderReceiptModal } from './OrderReceiptModal';
 import { apiUrl } from '../lib/apiClient';
 import { normalizeWaPhone } from '../lib/imageUpload';
+import { useModalEscape } from '../lib/formatInput';
 
 export type StorefrontTab = 'CATALOG' | 'PREORDER' | 'ORDERS';
 
@@ -74,6 +81,7 @@ export interface StorefrontCheckoutPayload {
   deliveryMethod: DeliveryMethod;
   distanceKm: number;
   shippingNote?: string;
+  voucherCode?: string;
   paymentMethod: PaymentMethod;
   preorderPaymentOption?: PreOrderPaymentOption;
   items: Array<{
@@ -95,6 +103,7 @@ interface StorefrontViewProps {
   variants: ProductVariantItem[];
   stocks: BranchStockItem[];
   orders: OrderItemRecord[];
+  vouchers?: VoucherItem[];
   storeSettings?: StoreSettings;
   activeTab: StorefrontTab;
   onChangeTab: (tab: StorefrontTab) => void;
@@ -106,11 +115,47 @@ interface StorefrontViewProps {
   onSubmitCheckout: (payload: StorefrontCheckoutPayload) => Promise<OrderItemRecord>;
 }
 
-const BUYER_LOCATIONS = [
-  { id: 'loc-jks', label: 'Jakarta Selatan', detail: 'Kebayoran Baru', lat: -6.2442, lon: 106.8006 },
-  { id: 'loc-bdg', label: 'Bandung Kota', detail: 'Cihampelas', lat: -6.8938, lon: 107.6054 },
-  { id: 'loc-sby', label: 'Surabaya Barat', detail: 'Citraland', lat: -7.2892, lon: 112.6561 },
+const ORDER_STEPS: Array<{ status: OrderStatus; label: string }> = [
+  { status: OrderStatus.PENDING, label: 'Dipesan' },
+  { status: OrderStatus.PAID, label: 'Dibayar' },
+  { status: OrderStatus.PACKED, label: 'Dikemas' },
+  { status: OrderStatus.SHIPPED, label: 'Dikirim' },
+  { status: OrderStatus.COMPLETED, label: 'Selesai' },
 ];
+
+function OrderProgressBar({ status }: { status: OrderStatus }) {
+  if (status === OrderStatus.CANCELLED || status === OrderStatus.REFUNDED) {
+    return (
+      <div className="px-2.5 py-1.5 rounded-lg bg-rose-50 border border-rose-200 text-[11px] font-semibold text-rose-800">
+        {status === OrderStatus.CANCELLED ? 'Pesanan Dibatalkan' : 'Pesanan Diretur / Refund'}
+      </div>
+    );
+  }
+  const currentIdx = ORDER_STEPS.findIndex((s) => s.status === status);
+  return (
+    <div className="grid grid-cols-5 gap-1 pt-1" aria-label="Progres pesanan">
+      {ORDER_STEPS.map((step, idx) => {
+        const done = idx <= currentIdx;
+        return (
+          <div key={step.status} className="space-y-1 text-center">
+            <div
+              className={`h-1.5 rounded-full transition-colors ${
+                done ? 'bg-teal-600' : 'bg-slate-200'
+              }`}
+            />
+            <div
+              className={`text-[10px] leading-tight truncate ${
+                done ? 'font-semibold text-teal-800' : 'text-slate-400'
+              }`}
+            >
+              {step.label}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
 
 function ProductIllustration({ variant }: { variant: ProductVariantItem }) {
   const [imgFailed, setImgFailed] = useState(false);
@@ -199,6 +244,7 @@ export function StorefrontView({
   variants,
   stocks,
   orders,
+  vouchers = [],
   storeSettings = DEFAULT_STORE_SETTINGS,
   activeTab,
   onChangeTab,
@@ -309,6 +355,11 @@ export function StorefrontView({
     }
   }, [priceTier, storeSettings.enabledPriceTiers]);
 
+  const [voucherCodeInput, setVoucherCodeInput] = useState('');
+  const [copiedBankId, setCopiedBankId] = useState<string | null>(null);
+
+  useModalEscape(cartOpen, () => onCartOpenChange(false));
+
   const availableOnlinePayments = useMemo(() => {
     const options = [
       { value: PaymentMethod.QRIS, label: 'QRIS' },
@@ -316,14 +367,16 @@ export function StorefrontView({
       { value: PaymentMethod.E_WALLET, label: 'E-Wallet (GoPay / OVO / DANA)' },
       { value: PaymentMethod.BANK_TRANSFER, label: 'Transfer Bank' },
     ];
-    const filtered = options.filter((opt) => isPaymentMethodEnabled(opt.value, storeSettings));
-    return filtered.length > 0 ? filtered : [options[0]];
+    return options.filter((opt) => isPaymentMethodEnabled(opt.value, storeSettings));
   }, [storeSettings]);
 
   const codEnabled = isPaymentMethodEnabled(PaymentMethod.COD, storeSettings);
 
   useEffect(() => {
-    if (!availableOnlinePayments.some((m) => m.value === paymentMethod)) {
+    if (
+      availableOnlinePayments.length > 0 &&
+      !availableOnlinePayments.some((m) => m.value === paymentMethod)
+    ) {
       setPaymentMethod(availableOnlinePayments[0].value);
     }
   }, [availableOnlinePayments, paymentMethod]);
@@ -333,6 +386,10 @@ export function StorefrontView({
       setDeliveryMethod('STORE_COURIER');
     }
   }, [deliveryMethod, codEnabled]);
+
+  useEffect(() => {
+    setCategoryFilter('ALL');
+  }, [activeTab]);
 
   useEffect(() => {
     const list = activeBranches.length > 0 ? activeBranches : branches;
@@ -364,7 +421,7 @@ export function StorefrontView({
           branchId: targetBranchId || undefined,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setGeoEstimate(null);
         setShowManualDistance(true);
@@ -655,9 +712,54 @@ export function StorefrontView({
   const isPurePreorderCart = hasPreorderInCart && !hasReadyInCart;
 
   const effectivePoConfig = useMemo(() => {
-    const firstPo = cartDetails.find((c) => c.variant.isPreorder)?.variant;
-    return resolveEffectivePoPolicy(firstPo, storeSettings);
+    const poVariants = cartDetails.filter((c) => c.variant.isPreorder).map((c) => c.variant);
+    if (poVariants.length === 0) return resolveEffectivePoPolicy(undefined, storeSettings);
+    const configs = poVariants.map((v) => resolveEffectivePoPolicy(v, storeSettings));
+    const policy: PoPaymentPolicy = configs.some((c) => c.policy === 'FULL_ONLY')
+      ? 'FULL_ONLY'
+      : configs.some((c) => c.policy === 'DP_ONLY')
+        ? 'DP_ONLY'
+        : 'DP_OR_FULL';
+    const dpPercent = configs.reduce(
+      (max, cur) => (decCompare(cur.dpPercent, max) > 0 ? cur.dpPercent : max),
+      configs[0].dpPercent
+    );
+    return { policy, dpPercent };
   }, [cartDetails, storeSettings]);
+
+  const activeStoreVouchers = useMemo(
+    () => vouchers.filter((v) => v.isActive),
+    [vouchers]
+  );
+
+  const itemsSubtotalRaw = useMemo(
+    () => decSum(cartDetails.map((c) => c.lineSubtotal)),
+    [cartDetails]
+  );
+
+  const voucherEvaluation = useMemo(() => {
+    const code = voucherCodeInput.trim().toUpperCase();
+    if (!code) {
+      return { applied: null as VoucherItem | null, discountAmount: '0.00', error: null as string | null };
+    }
+    const found = activeStoreVouchers.find((v) => v.code.toUpperCase() === code);
+    if (!found) {
+      return {
+        applied: null,
+        discountAmount: '0.00',
+        error: `Kode promo "${code}" tidak ditemukan atau tidak aktif.`,
+      };
+    }
+    const res = calculateVoucherDiscount(found, itemsSubtotalRaw);
+    if (!res.valid) {
+      return {
+        applied: null,
+        discountAmount: '0.00',
+        error: res.error ?? 'Kode promo belum memenuhi syarat.',
+      };
+    }
+    return { applied: found, discountAmount: res.discountAmount, error: null };
+  }, [voucherCodeInput, activeStoreVouchers, itemsSubtotalRaw]);
 
   useEffect(() => {
     if (!isPurePreorderCart) return;
@@ -676,10 +778,12 @@ export function StorefrontView({
         : poPaymentOption;
 
   const totals = useMemo(() => {
-    const itemsSubtotal = decSum(cartDetails.map((c) => c.lineSubtotal));
-    const taxTotal = calculateOptionalTax(itemsSubtotal, storeSettings);
+    const itemsSubtotal = itemsSubtotalRaw;
+    const discountTotal = voucherEvaluation.discountAmount;
+    const taxableBase = decSub(itemsSubtotal, discountTotal);
+    const taxTotal = calculateOptionalTax(taxableBase, storeSettings);
     const shippingCost = cartDetails.length > 0 ? umkmShipping.cost : '0.00';
-    const grandTotal = decAdd(decAdd(itemsSubtotal, taxTotal), shippingCost);
+    const grandTotal = decAdd(decAdd(taxableBase, taxTotal), shippingCost);
     const isCod = deliveryMethod === 'COD';
     const paidAmount = isCod
       ? '0.00'
@@ -690,6 +794,7 @@ export function StorefrontView({
     const gatewayFee = isCod ? '0.00' : calculateGatewayFee(paymentMethod, paidAmount);
     return {
       itemsSubtotal,
+      discountTotal,
       taxTotal,
       shippingCost,
       grandTotal,
@@ -698,7 +803,9 @@ export function StorefrontView({
       gatewayFee,
     };
   }, [
-    cartDetails,
+    itemsSubtotalRaw,
+    voucherEvaluation.discountAmount,
+    cartDetails.length,
     storeSettings,
     umkmShipping,
     deliveryMethod,
@@ -737,7 +844,7 @@ export function StorefrontView({
         whatsapp: lookupWhatsapp.trim(),
       });
       const res = await fetch(apiUrl(`/api/orders/lookup?${qs.toString()}`));
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       const found: OrderItemRecord[] = Array.isArray(data.orders) ? data.orders : [];
       if (found.length === 0) {
         setLookupFeedback('Pesanan tidak ditemukan. Periksa kembali Kode Pesanan dan Nomor WhatsApp Anda.');
@@ -768,11 +875,29 @@ export function StorefrontView({
       : `https://wa.me/?text=${encodeURIComponent(msg)}`;
   };
 
+  const getMaxAllowedQty = (variantId: string): number => {
+    const variant = variants.find((v) => v.id === variantId);
+    if (!variant) return 0;
+    if (variant.isPreorder) {
+      const maxQuota = variant.preorderMaxQuota ?? 0;
+      if (maxQuota <= 0) return 9999;
+      return Math.max(0, maxQuota - (variant.preorderReservedQty ?? 0));
+    }
+    if (!activeFulfillmentBranch) return 0;
+    const st = stocks.find(
+      (s) => s.branchId === activeFulfillmentBranch.id && s.variantId === variantId
+    );
+    return Math.max(0, (st?.physicalQty ?? 0) - (st?.lockedQty ?? 0));
+  };
+
   const handleAddToCart = (variantId: string) => {
     setFormError(null);
+    const maxAllowed = getMaxAllowedQty(variantId);
+    if (maxAllowed <= 0) return;
     setCart((prev) => {
       const existing = prev.find((i) => i.variantId === variantId);
       if (existing) {
+        if (existing.qty >= maxAllowed) return prev;
         return prev.map((i) => (i.variantId === variantId ? { ...i, qty: i.qty + 1 } : i));
       }
       return [...prev, { variantId, qty: 1, tierType: priceTier }];
@@ -780,9 +905,18 @@ export function StorefrontView({
   };
 
   const handleUpdateQty = (variantId: string, delta: number) => {
+    setFormError(null);
+    const maxAllowed = delta > 0 ? getMaxAllowedQty(variantId) : Infinity;
     setCart((prev) =>
       prev
-        .map((i) => (i.variantId === variantId ? { ...i, qty: i.qty + delta } : i))
+        .map((i) => {
+          if (i.variantId !== variantId) return i;
+          const nextQty = i.qty + delta;
+          if (delta > 0 && nextQty > maxAllowed) {
+            return { ...i, qty: Math.max(i.qty, maxAllowed) };
+          }
+          return { ...i, qty: nextQty };
+        })
         .filter((i) => i.qty > 0)
     );
   };
@@ -794,9 +928,19 @@ export function StorefrontView({
       setFormError('Keranjang masih kosong.');
       return;
     }
+    if (deliveryMethod !== 'COD' && availableOnlinePayments.length === 0) {
+      setFormError(
+        'Metode pembayaran non-tunai sedang tidak aktif. Pilih COD / Ketemuan atau hubungi admin via WhatsApp.'
+      );
+      return;
+    }
     const finalName = customerName.trim() || customerUser?.displayName || '';
-    if (!finalName || !customerWhatsapp.trim()) {
-      setFormError('Nama lengkap dan nomor WhatsApp wajib diisi.');
+    if (finalName.length < 2) {
+      setFormError('Nama lengkap penerima minimal 2 karakter.');
+      return;
+    }
+    if (customerWhatsapp.replace(/\D/g, '').length < 6) {
+      setFormError('Masukkan nomor WhatsApp yang valid (minimal 6 digit angka).');
       return;
     }
     if (deliveryMethod !== 'PICKUP' && !shippingAddress.trim()) {
@@ -805,6 +949,11 @@ export function StorefrontView({
           ? 'Lokasi ketemuan COD wajib diisi.'
           : 'Alamat pengiriman lengkap wajib diisi untuk pengiriman kurir.'
       );
+      return;
+    }
+
+    if (!activeFulfillmentBranch) {
+      setFormError('Data cabang toko sedang dimuat. Silakan coba beberapa detik lagi.');
       return;
     }
 
@@ -848,6 +997,7 @@ export function StorefrontView({
         deliveryMethod,
         distanceKm: resolvedDistanceKm,
         shippingNote: resolvedShippingNote,
+        voucherCode: voucherEvaluation.applied ? voucherEvaluation.applied.code : undefined,
         paymentMethod: deliveryMethod === 'COD' ? PaymentMethod.COD : paymentMethod,
         preorderPaymentOption: isPurePreorderCart ? effectivePoOption : undefined,
         items: cartDetails.map((c) => ({
@@ -862,6 +1012,7 @@ export function StorefrontView({
       setCart([]);
       setCartIdempotencyKey(createCartIdempotencyKey());
       setBuyerNote('');
+      setVoucherCodeInput('');
       onCartOpenChange(false);
       setCheckoutFeedback({
         order: createdOrder,
@@ -956,9 +1107,28 @@ export function StorefrontView({
                     />
                   )}
                   <div className="space-y-2 text-xs text-slate-700 flex-1">
-                    <div className="font-semibold text-slate-900">
-                      Instruksi Pembayaran ({formatIDR(checkoutFeedback.remainingBalance)})
-                    </div>
+                    {checkoutFeedback.isPreorder &&
+                    checkoutFeedback.order.preorderPaymentOption ===
+                      PreOrderPaymentOption.DOWN_PAYMENT ? (
+                      <div className="font-semibold text-slate-900">
+                        Instruksi Pembayaran DP {Number(storeSettings.poDpPercent)}%:{' '}
+                        <span className="font-mono text-teal-900">
+                          {formatIDR(
+                            decPercent(
+                              checkoutFeedback.order.grandTotal,
+                              storeSettings.poDpPercent
+                            )
+                          )}
+                        </span>{' '}
+                        <span className="text-[11px] font-normal text-slate-500">
+                          (Total tagihan {formatIDR(checkoutFeedback.remainingBalance)})
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="font-semibold text-slate-900">
+                        Instruksi Pembayaran ({formatIDR(checkoutFeedback.remainingBalance)})
+                      </div>
+                    )}
                     {storeSettings.bankAccountInfo && (
                       <div className="bg-slate-50 border border-slate-200 rounded p-2.5 flex items-start justify-between gap-2">
                         <pre className="whitespace-pre-wrap font-mono text-[11px] text-slate-800">
@@ -1126,6 +1296,8 @@ export function StorefrontView({
                     </span>
                   </div>
 
+                  <OrderProgressBar status={order.status} />
+
                   <div className="border-t border-b border-slate-100 py-2.5 space-y-1.5">
                     {order.items.map((item, idx) => (
                       <div key={idx} className="flex justify-between text-xs text-slate-700">
@@ -1188,12 +1360,41 @@ export function StorefrontView({
                             )}
                             <div className="space-y-1 flex-1 min-w-0">
                               <div className="font-semibold text-amber-950">
-                                Menunggu Pembayaran · {formatIDR(order.remainingBalance)}
+                                {order.orderType === OrderType.PRE_ORDER &&
+                                order.preorderPaymentOption ===
+                                  PreOrderPaymentOption.DOWN_PAYMENT &&
+                                decCompare(order.paidAmount, '0.00') === 0
+                                  ? `Menunggu DP ${Number(storeSettings.poDpPercent)}%: ${formatIDR(
+                                      decPercent(order.grandTotal, storeSettings.poDpPercent)
+                                    )} (Total: ${formatIDR(order.remainingBalance)})`
+                                  : `Menunggu Pembayaran · ${formatIDR(order.remainingBalance)}`}
                               </div>
                               {storeSettings.bankAccountInfo && (
-                                <pre className="whitespace-pre-wrap font-mono text-[11px] text-amber-900 bg-white/80 rounded px-2 py-1 border border-amber-200/70">
-                                  {storeSettings.bankAccountInfo}
-                                </pre>
+                                <div className="space-y-1">
+                                  <pre className="whitespace-pre-wrap font-mono text-[11px] text-amber-900 bg-white/80 rounded px-2 py-1 border border-amber-200/70">
+                                    {storeSettings.bankAccountInfo}
+                                  </pre>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (typeof navigator !== 'undefined' && navigator.clipboard) {
+                                        void navigator.clipboard.writeText(
+                                          storeSettings.bankAccountInfo || ''
+                                        );
+                                      }
+                                      setCopiedBankId(order.id);
+                                      window.setTimeout(() => setCopiedBankId(null), 1800);
+                                    }}
+                                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-amber-900 bg-white border border-amber-300 hover:bg-amber-100 rounded-md"
+                                  >
+                                    {copiedBankId === order.id ? (
+                                      <Check className="w-3 h-3 text-emerald-700" />
+                                    ) : (
+                                      <Copy className="w-3 h-3" />
+                                    )}
+                                    {copiedBankId === order.id ? 'Info Rekening Tersalin!' : 'Salin Info Rekening'}
+                                  </button>
+                                </div>
                               )}
                             </div>
                           </div>
@@ -1267,6 +1468,8 @@ export function StorefrontView({
                         onChange={(e) => {
                           setSelectedBranchId(e.target.value);
                           setGpsCoords(null);
+                          setGeoEstimate(null);
+                          lastEstimatedKeyRef.current = '';
                         }}
                         className="w-full pl-9 pr-3 py-2.5 text-sm bg-slate-900/75 text-white border border-white/15 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400"
                       >
@@ -1281,10 +1484,12 @@ export function StorefrontView({
                       type="button"
                       onClick={handleUseMyGps}
                       disabled={gpsBusy}
+                      aria-busy={gpsBusy}
+                      aria-label="Deteksi cabang terdekat dengan GPS"
                       title="Cari cabang terdekat pakai GPS"
                       className="px-3 py-2.5 text-xs font-semibold bg-teal-500/20 hover:bg-teal-500/30 text-teal-200 border border-teal-400/30 rounded-xl whitespace-nowrap transition-colors"
                     >
-                      {gpsBusy ? '...' : 'GPS'}
+                      {gpsBusy ? 'Mencari...' : 'GPS'}
                     </button>
                   </div>
                 </div>
@@ -1298,7 +1503,7 @@ export function StorefrontView({
                   </div>
                   <div className="min-w-0">
                     <div className="text-sm font-semibold text-white truncate">
-                      {activeFulfillmentBranch.name}
+                      {activeFulfillmentBranch?.name ?? storeSettings.storeName}
                     </div>
                     <div className="text-xs text-slate-300 mt-0.5">
                       Ambil di toko Rp 0 · Antar kurir &amp; COD tersedia
@@ -1428,10 +1633,31 @@ export function StorefrontView({
                       </a>
                     )}
                   </>
+                ) : activeTab === 'PREORDER' &&
+                  !searchQuery.trim() &&
+                  categoryFilter === 'ALL' ? (
+                  <>
+                    <Clock className="w-10 h-10 text-indigo-500 mx-auto" />
+                    <div className="text-base font-bold text-slate-900">
+                      Belum Ada Produk Pre-Order Aktif
+                    </div>
+                    <p className="text-xs text-slate-500 max-w-md mx-auto">
+                      Saat ini belum ada batch Pre-Order yang dibuka. Lihat produk Ready-Stock yang siap kirim hari ini.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => onChangeTab('CATALOG')}
+                      className="px-4 py-2 text-xs font-semibold text-teal-900 bg-teal-50 hover:bg-teal-100 rounded-xl"
+                    >
+                      Lihat Katalog Ready-Stock
+                    </button>
+                  </>
                 ) : (
                   <>
                     <p className="text-sm text-slate-600">
-                      Tidak ada produk yang cocok dengan pencarian &ldquo;{searchQuery}&rdquo;.
+                      {searchQuery.trim()
+                        ? `Tidak ada produk yang cocok dengan pencarian “${searchQuery}”.`
+                        : 'Tidak ada produk pada kategori yang dipilih.'}
                     </p>
                     <button
                       type="button"
@@ -1449,9 +1675,11 @@ export function StorefrontView({
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
                 {filteredVariants.map((variant) => {
-                  const branchStock = stocks.find(
-                    (s) => s.branchId === activeFulfillmentBranch.id && s.variantId === variant.id
-                  );
+                  const branchStock = activeFulfillmentBranch
+                    ? stocks.find(
+                        (s) => s.branchId === activeFulfillmentBranch.id && s.variantId === variant.id
+                      )
+                    : undefined;
                   const availableQty = Math.max(
                     0,
                     (branchStock?.physicalQty ?? 0) - (branchStock?.lockedQty ?? 0)
@@ -1494,7 +1722,7 @@ export function StorefrontView({
                   const altStockBranch =
                     !variant.isPreorder && availableQty <= 0
                       ? activeBranches.find((b) => {
-                          if (b.id === activeFulfillmentBranch.id) return false;
+                          if (b.id === activeFulfillmentBranch?.id) return false;
                           const st = stocks.find(
                             (s) => s.branchId === b.id && s.variantId === variant.id
                           );
@@ -1533,7 +1761,7 @@ export function StorefrontView({
                           ) : (
                             <>
                               <span>
-                                Stok {activeFulfillmentBranch.city}:{' '}
+                                Stok {activeFulfillmentBranch?.city ?? 'Cabang'}:{' '}
                                 <strong className="text-slate-900 font-mono">{availableQty}</strong>
                               </span>
                               {availableQty > 0 ? (
@@ -1544,6 +1772,8 @@ export function StorefrontView({
                                   onClick={() => {
                                     setSelectedBranchId(altStockBranch.id);
                                     setGpsCoords(null);
+                                    setGeoEstimate(null);
+                                    lastEstimatedKeyRef.current = '';
                                   }}
                                   className="text-teal-700 hover:underline font-semibold"
                                 >
@@ -1684,7 +1914,7 @@ export function StorefrontView({
           />
           <form
             onSubmit={handleCheckout}
-            className="relative z-10 w-full max-w-md bg-white h-full flex flex-col shadow-2xl"
+            className="relative z-10 w-full max-w-md bg-white h-[100dvh] flex flex-col shadow-2xl"
           >
             <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between shrink-0">
               <div className="flex items-center gap-2">
@@ -1733,7 +1963,9 @@ export function StorefrontView({
               ) : (
                 <>
                   <div className="space-y-3">
-                    {cartDetails.map((item) => (
+                    {cartDetails.map((item) => {
+                      const itemCap = getMaxAllowedQty(item.variantId);
+                      return (
                       <div
                         key={item.variantId}
                         className="flex items-center justify-between gap-3 pb-3 border-b border-slate-100"
@@ -1751,18 +1983,19 @@ export function StorefrontView({
                             type="button"
                             onClick={() => handleUpdateQty(item.variantId, -1)}
                             aria-label={`Kurangi jumlah ${item.variant.productName}`}
-                            className="w-7 h-7 border border-slate-300 rounded text-slate-700 hover:bg-slate-50"
+                            className="min-w-[36px] min-h-[36px] border border-slate-300 rounded-lg text-slate-700 hover:bg-slate-50 font-semibold"
                           >
                             −
                           </button>
-                          <span className="w-6 text-center font-mono tabular-nums text-xs">
+                          <span className="w-7 text-center font-mono tabular-nums text-xs font-semibold">
                             {item.qty}
                           </span>
                           <button
                             type="button"
+                            disabled={item.qty >= itemCap}
                             onClick={() => handleUpdateQty(item.variantId, 1)}
                             aria-label={`Tambah jumlah ${item.variant.productName}`}
-                            className="w-7 h-7 border border-slate-300 rounded text-slate-700 hover:bg-slate-50"
+                            className="min-w-[36px] min-h-[36px] border border-slate-300 rounded-lg text-slate-700 hover:bg-slate-50 disabled:opacity-40 font-semibold"
                           >
                             +
                           </button>
@@ -1770,13 +2003,14 @@ export function StorefrontView({
                             type="button"
                             onClick={() => handleUpdateQty(item.variantId, -item.qty)}
                             aria-label={`Hapus ${item.variant.productName}`}
-                            className="p-1 text-slate-400 hover:text-red-600"
+                            className="p-2 text-slate-400 hover:text-red-600 rounded-lg"
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
+                            <Trash2 className="w-4 h-4" />
                           </button>
                         </div>
                       </div>
-                    ))}
+                    );
+                    })}
                   </div>
 
                   {/* Buyer Details -> Address & Live Distance -> Delivery Method -> Payment */}
@@ -1864,8 +2098,8 @@ export function StorefrontView({
                         }}
                         placeholder={
                           deliveryMethod === 'COD'
-                            ? `Contoh: Depan minimarket / alun-alun / titik ketemuan di ${activeFulfillmentBranch.city}...`
-                            : `Contoh: Jl. Sudirman No. 15, Kec. ..., ${activeFulfillmentBranch.city}`
+                            ? `Contoh: Depan minimarket / alun-alun / titik ketemuan di ${activeFulfillmentBranch?.city ?? 'kota Anda'}...`
+                            : `Contoh: Jl. Sudirman No. 15, Kec. ..., ${activeFulfillmentBranch?.city ?? 'kota Anda'}`
                         }
                         className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600"
                       />
@@ -1875,8 +2109,8 @@ export function StorefrontView({
                         <div className="flex flex-wrap items-center justify-between gap-1.5">
                           <span>
                             Cabang pengirim:{' '}
-                            <strong className="text-slate-900">{activeFulfillmentBranch.name}</strong>{' '}
-                            ({activeFulfillmentBranch.city})
+                            <strong className="text-slate-900">{activeFulfillmentBranch?.name ?? storeSettings.storeName}</strong>{' '}
+                            {activeFulfillmentBranch?.city ? `(${activeFulfillmentBranch.city})` : ''}
                           </span>
                           {deliveryMethod === 'STORE_COURIER' && (
                             <button
@@ -1916,7 +2150,7 @@ export function StorefrontView({
                               Titik peta: {geoEstimate.matchedAddress}
                             </p>
                             {geoEstimate.nearestBranchId &&
-                              geoEstimate.nearestBranchId !== activeFulfillmentBranch.id &&
+                              geoEstimate.nearestBranchId !== activeFulfillmentBranch?.id &&
                               geoEstimate.nearestBranchName && (
                                 <button
                                   type="button"
@@ -2089,20 +2323,82 @@ export function StorefrontView({
                         <label htmlFor="checkout-payment" className="block text-xs font-medium text-slate-700 mb-1">
                           Metode Pembayaran
                         </label>
-                        <select
-                          id="checkout-payment"
-                          value={paymentMethod}
-                          onChange={(e) => setPaymentMethod(e.target.value as PaymentMethod)}
-                          className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
-                        >
-                          {availableOnlinePayments.map((opt) => (
-                            <option key={opt.value} value={opt.value}>
-                              {opt.label}
-                            </option>
-                          ))}
-                        </select>
+                        {availableOnlinePayments.length === 0 ? (
+                          <div className="px-3 py-2 text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-lg">
+                            Pembayaran non-tunai belum diaktifkan toko. Pilih COD / Ketemuan atau hubungi admin via WhatsApp.
+                          </div>
+                        ) : (
+                          <select
+                            id="checkout-payment"
+                            value={paymentMethod}
+                            onChange={(e) => setPaymentMethod(e.target.value as PaymentMethod)}
+                            className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                          >
+                            {availableOnlinePayments.map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        )}
                       </div>
                     )}
+
+                    {/* Voucher / Kode Promo */}
+                    <div className="bg-teal-50/50 border border-teal-200/80 rounded-xl p-3 space-y-2">
+                      <label
+                        htmlFor="checkout-voucher"
+                        className="flex items-center gap-1.5 text-xs font-semibold text-teal-900"
+                      >
+                        <Tag className="w-3.5 h-3.5" />
+                        Punya Kode Promo / Voucher? (Opsional)
+                      </label>
+                      <div className="flex gap-2">
+                        <input
+                          id="checkout-voucher"
+                          type="text"
+                          value={voucherCodeInput}
+                          onChange={(e) => setVoucherCodeInput(e.target.value.toUpperCase())}
+                          placeholder="Ketik kode promo, mis: HEMAT10"
+                          className="flex-1 px-3 py-2 text-xs font-mono uppercase bg-white border border-slate-300 rounded-lg"
+                        />
+                        {voucherCodeInput && (
+                          <button
+                            type="button"
+                            onClick={() => setVoucherCodeInput('')}
+                            className="px-2.5 py-2 text-xs font-medium text-slate-600 bg-white border border-slate-300 rounded-lg hover:bg-slate-50"
+                          >
+                            Hapus
+                          </button>
+                        )}
+                      </div>
+                      {activeStoreVouchers.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {activeStoreVouchers.slice(0, 4).map((v) => (
+                            <button
+                              key={v.id}
+                              type="button"
+                              onClick={() => setVoucherCodeInput(v.code)}
+                              className={`px-2 py-1 text-[11px] font-mono font-semibold rounded-md border transition-colors ${
+                                voucherCodeInput.toUpperCase() === v.code
+                                  ? 'bg-teal-700 text-white border-teal-700'
+                                  : 'bg-white text-teal-800 border-teal-200 hover:bg-teal-100'
+                              }`}
+                            >
+                              {v.code} · {v.discountType === 'PERCENT' ? `${Number(v.discountValue)}%` : formatIDR(v.discountValue)}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      {voucherEvaluation.applied && (
+                        <div className="text-[11px] font-semibold text-emerald-700">
+                          Promo {voucherEvaluation.applied.code} aktif! Hemat {formatIDR(voucherEvaluation.discountAmount)}.
+                        </div>
+                      )}
+                      {voucherEvaluation.error && (
+                        <div className="text-[11px] text-amber-800">{voucherEvaluation.error}</div>
+                      )}
+                    </div>
 
                     <div>
                       <label htmlFor="checkout-note" className="block text-xs font-medium text-slate-700 mb-1">
@@ -2129,6 +2425,12 @@ export function StorefrontView({
                     <span>Subtotal</span>
                     <span className="font-mono tabular-nums">{formatIDR(totals.itemsSubtotal)}</span>
                   </div>
+                  {decCompare(totals.discountTotal, '0.00') > 0 && (
+                    <div className="flex justify-between text-emerald-700 font-medium">
+                      <span>Promo ({voucherEvaluation.applied?.code})</span>
+                      <span className="font-mono tabular-nums">-{formatIDR(totals.discountTotal)}</span>
+                    </div>
+                  )}
                   {storeSettings.taxEnabled && (
                     <div className="flex justify-between text-slate-600">
                       <span>
@@ -2159,7 +2461,10 @@ export function StorefrontView({
 
                 <button
                   type="submit"
-                  disabled={submittingCheckout}
+                  disabled={
+                    submittingCheckout ||
+                    (deliveryMethod !== 'COD' && availableOnlinePayments.length === 0)
+                  }
                   className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 text-sm font-semibold text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-60 rounded-lg transition-colors"
                 >
                   {submittingCheckout ? (

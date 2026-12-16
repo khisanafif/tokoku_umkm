@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Mail, Phone, User as UserIcon, X } from 'lucide-react';
+import { useModalEscape } from '../lib/formatInput';
 
 export interface CustomerProfile {
   displayName: string;
@@ -76,12 +77,9 @@ export function CustomerLoginModal({
   useEffect(() => {
     if (!open) return;
     setFormError(null);
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
+  }, [open]);
+
+  useModalEscape(open, onClose);
 
   if (!open) return null;
 
@@ -118,8 +116,11 @@ export function CustomerLoginModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="customer-login-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
-      <div className="bg-white border border-slate-200 rounded-xl shadow-2xl w-full max-w-md overflow-hidden">
+      <div className="bg-white border border-slate-200 rounded-xl shadow-2xl w-full max-w-md max-h-[90vh] overflow-y-auto">
         <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
           <div>
             <h2 id="customer-login-title" className="text-base font-semibold text-slate-900">

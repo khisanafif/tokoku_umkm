@@ -22,6 +22,7 @@ import type { BarcodeSourceType } from '@tokoku/shared/barcode';
 import { ProductLabelModal } from './ProductLabelModal';
 import { CameraBarcodeScannerModal } from './CameraBarcodeScannerModal';
 import { compressImageFileToDataUrl } from '../lib/imageUpload';
+import { useModalEscape } from '../lib/formatInput';
 import { apiUrl } from '../lib/apiClient';
 import { parseCsvLine, parseCsvNumber, stripUtf8Bom } from '../lib/csvImport';
 import type {
@@ -239,6 +240,10 @@ export function InventoryView({
   const [feedback, setFeedback] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  useModalEscape(Boolean(metaModalStock), () => setMetaModalStock(null));
+  useModalEscape(productModalOpen, () => setProductModalOpen(false));
+  useModalEscape(importModalOpen, () => setImportModalOpen(false));
+
   // Keep stock adjust/transfer selectors synced whenever branches/variants change (e.g. after Clean-Start Reset)
   useEffect(() => {
     if (branches.length > 0) {
@@ -255,14 +260,19 @@ export function InventoryView({
   }, [branches, selectedBranchId, adjBranchId, trFromBranch, trToBranch]);
 
   useEffect(() => {
-    if (variants.length > 0) {
-      if (!variants.some((v) => v.id === adjVariantId)) {
-        setAdjVariantId(variants[0].id);
-      }
-      const readyList = variants.filter((v) => !v.isPreorder);
-      if (readyList.length > 0 && !readyList.some((v) => v.id === trVariantId)) {
-        setTrVariantId(readyList[0].id);
-      }
+    if (variants.length === 0) {
+      if (adjVariantId) setAdjVariantId('');
+      if (trVariantId) setTrVariantId('');
+      return;
+    }
+    if (!variants.some((v) => v.id === adjVariantId)) {
+      setAdjVariantId(variants[0].id);
+    }
+    const readyList = variants.filter((v) => !v.isPreorder);
+    if (readyList.length === 0) {
+      if (trVariantId) setTrVariantId('');
+    } else if (!readyList.some((v) => v.id === trVariantId)) {
+      setTrVariantId(readyList[0].id);
     }
   }, [variants, adjVariantId, trVariantId]);
 
@@ -450,8 +460,19 @@ export function InventoryView({
     const autoSku =
       pSku.trim().toUpperCase() ||
       `${(pName.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6) || 'PRD')}-${Date.now().toString().slice(-4)}`;
-    if (!pName.trim() || Number.isNaN(baseNum) || baseNum <= 0) {
-      setErrorMsg('Nama produk dan harga jual eceran wajib diisi.');
+    if (pName.trim().length < 2 || Number.isNaN(baseNum) || baseNum <= 0) {
+      setErrorMsg('Nama produk (minimal 2 karakter) dan harga jual eceran (> Rp 0) wajib diisi.');
+      return;
+    }
+    if (
+      Number.isNaN(memberNum) ||
+      memberNum < 0 ||
+      Number.isNaN(wholesaleNum) ||
+      wholesaleNum < 0 ||
+      Number.isNaN(costNum) ||
+      costNum < 0
+    ) {
+      setErrorMsg('Harga member, grosir, dan HPP tidak boleh bernilai negatif.');
       return;
     }
 
@@ -470,16 +491,16 @@ export function InventoryView({
           wholesaleMinQty: Math.max(1, parseInt(pWholesaleMin, 10) || 5),
           defaultCostPrice: (Number.isNaN(costNum) ? 0 : costNum).toFixed(2),
           weightGrams: Math.max(1, parseInt(pWeight, 10) || 500),
-          factoryBarcode: pFactoryBarcode.trim() || undefined,
+          factoryBarcode: pFactoryBarcode.trim(),
           accentHex: pAccent,
           isPreorder: pIsPreorder,
-          preorderBatchCode: pIsPreorder ? pPoBatch.trim() || undefined : undefined,
+          preorderBatchCode: pIsPreorder ? pPoBatch.trim() : '',
           preorderMaxQuota: pIsPreorder ? Math.max(1, parseInt(pPoQuota, 10) || 20) : undefined,
-          poPaymentPolicy: pIsPreorder && pPoPolicy ? pPoPolicy : undefined,
+          poPaymentPolicy: pIsPreorder ? (pPoPolicy as PoPaymentPolicy) : ('' as unknown as PoPaymentPolicy),
           preorderMinDpPercent: pIsPreorder
             ? Math.min(99, Math.max(1, Number(pPoDpPercent) || 30)).toFixed(2)
             : undefined,
-          preorderEstShipDate: pIsPreorder ? pPoEstShip.trim() || undefined : undefined,
+          preorderEstShipDate: pIsPreorder ? pPoEstShip.trim() : '',
         });
         setFeedback(`Produk ${pName.trim()} (${autoSku}) berhasil diperbarui.`);
       } else if (onCreateProduct) {
@@ -596,7 +617,7 @@ export function InventoryView({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ address: query, cityHint: branchCity.trim() || undefined }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         throw new Error(data.error || 'Koordinat alamat cabang tidak ditemukan.');
       }
@@ -616,11 +637,28 @@ export function InventoryView({
     e.preventDefault();
     setErrorMsg(null);
     setFeedback(null);
-    if (!branchCode.trim() || !branchName.trim() || !branchCity.trim()) {
-      setErrorMsg('Kode, nama cabang, dan kota wajib diisi.');
+    if (branchCode.trim().length < 2 || branchName.trim().length < 2 || branchCity.trim().length < 2) {
+      setErrorMsg('Kode, nama cabang, dan kota wajib diisi (minimal 2 karakter).');
       return;
     }
     const cleanCode = branchCode.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
+    if (cleanCode.length < 2) {
+      setErrorMsg('Kode cabang minimal 2 karakter huruf/angka.');
+      return;
+    }
+    const parsedLat = Number(branchLat.trim().replace(',', '.'));
+    const parsedLon = Number(branchLon.trim().replace(',', '.'));
+    if (
+      !Number.isFinite(parsedLat) ||
+      parsedLat < -90 ||
+      parsedLat > 90 ||
+      !Number.isFinite(parsedLon) ||
+      parsedLon < -180 ||
+      parsedLon > 180
+    ) {
+      setErrorMsg('Koordinat Latitude (-90 s.d. 90) atau Longitude (-180 s.d. 180) tidak valid.');
+      return;
+    }
     setBusy(true);
     try {
       if (editingBranchId && onUpdateBranch) {
@@ -632,8 +670,8 @@ export function InventoryView({
           phone: branchPhone.trim() || storeWhatsapp || '',
           whatsappOfficialNo: branchWa.trim() || storeWhatsapp || '',
           operatingHours: branchHours.trim() || '09:00–21:00 WIB',
-          latitude: Number(branchLat) || 0,
-          longitude: Number(branchLon) || 0,
+          latitude: parsedLat,
+          longitude: parsedLon,
           valuationMethod: branchValuation,
         });
         setFeedback(`Data cabang "${branchName.trim()}" (${cleanCode}) berhasil diperbarui.`);
@@ -646,8 +684,8 @@ export function InventoryView({
           address: branchAddress.trim() || `Alamat ${branchCity}`,
           phone: branchPhone.trim() || storeWhatsapp || '',
           whatsappOfficialNo: branchWa.trim() || storeWhatsapp || '',
-          latitude: Number(branchLat) || 0,
-          longitude: Number(branchLon) || 0,
+          latitude: parsedLat,
+          longitude: parsedLon,
           valuationMethod: branchValuation,
           googleSheetTabName: tabName,
           operatingHours: branchHours.trim() || '09:00–21:00 WIB',
@@ -773,14 +811,14 @@ export function InventoryView({
     for (let i = startIdx; i < rawLines.length; i += 1) {
       const cols = parseCsvLine(rawLines[i]);
       const [sku, productName, variantName, category, baseRaw, memberRaw, wsRaw, wsMinRaw, hppRaw, weightRaw, barcodeRaw, stockRaw] = cols;
-      if (!productName) continue;
+      if (!productName || productName.trim().length < 2) continue;
       const baseNum = Math.max(0, parseCsvNumber(baseRaw, 0));
       const memberNum = Math.max(0, parseCsvNumber(memberRaw, baseNum));
       const wsNum = Math.max(0, parseCsvNumber(wsRaw, baseNum));
       const hppNum = Math.max(0, parseCsvNumber(hppRaw, 0));
       rows.push({
         sku: sku || undefined,
-        productName,
+        productName: productName.trim(),
         variantName: variantName || 'Standar',
         category: category || 'Umum',
         basePrice: baseNum.toFixed(2),
@@ -795,7 +833,11 @@ export function InventoryView({
     }
 
     if (rows.length === 0) {
-      setErrorMsg('Tidak ada baris produk valid yang dapat diimpor dari CSV.');
+      setErrorMsg('Tidak ada baris produk valid (nama minimal 2 karakter) yang dapat diimpor dari CSV.');
+      return;
+    }
+    if (rows.length > 300) {
+      setErrorMsg('Maksimal 300 baris produk per sekali impor CSV. Pecah file menjadi beberapa bagian.');
       return;
     }
 
@@ -852,14 +894,18 @@ export function InventoryView({
     e.preventDefault();
     setErrorMsg(null);
     setFeedback(null);
+    if (!adjBranchId || !adjVariantId) {
+      setErrorMsg('Pilih cabang dan produk yang akan disesuaikan stoknya terlebih dahulu.');
+      return;
+    }
     const delta = parseInt(adjDelta, 10);
-    const costNum = Number(adjCost);
+    const costNum = Number(adjCost || '0');
     if (Number.isNaN(delta) || delta === 0) {
       setErrorMsg('Perubahan qty harus berupa angka bulat bukan nol.');
       return;
     }
-    if (Number.isNaN(costNum) || costNum <= 0) {
-      setErrorMsg('HPP per unit harus lebih dari 0.');
+    if (Number.isNaN(costNum) || costNum < 0) {
+      setErrorMsg('HPP per unit tidak boleh bernilai negatif.');
       return;
     }
     setBusy(true);
@@ -885,6 +931,14 @@ export function InventoryView({
     e.preventDefault();
     setErrorMsg(null);
     setFeedback(null);
+    if (branches.length < 2) {
+      setErrorMsg('Minimal perlu 2 cabang untuk melakukan transfer stok antar-cabang.');
+      return;
+    }
+    if (!trFromBranch || !trToBranch || !trVariantId) {
+      setErrorMsg('Pilih cabang asal, cabang tujuan, dan SKU yang akan dipindahkan.');
+      return;
+    }
     const qty = parseInt(trQty, 10);
     if (trFromBranch === trToBranch) {
       setErrorMsg('Cabang asal dan cabang tujuan mutasi harus berbeda.');
@@ -1478,7 +1532,7 @@ export function InventoryView({
                   Barang Masuk / Opname Stok (Update HPP &amp; GL Otomatis)
                 </h2>
               </div>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label htmlFor="adj-branch" className="block text-xs text-slate-600 mb-1">
                     Cabang
@@ -1552,7 +1606,7 @@ export function InventoryView({
               </div>
               <button
                 type="submit"
-                disabled={busy}
+                disabled={busy || !adjBranchId || !adjVariantId}
                 className="px-4 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-60 rounded-md"
               >
                 Simpan Penyesuaian Stok
@@ -1569,7 +1623,12 @@ export function InventoryView({
                   Mutasi / Transfer Stok Antar-Cabang
                 </h2>
               </div>
-              <div className="grid grid-cols-2 gap-3">
+              {branches.length < 2 && (
+                <div className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-md px-3 py-2">
+                  Toko Anda saat ini memiliki 1 cabang. Tambahkan cabang kedua di tab <strong>Cabang</strong> untuk memindahkan stok antar cabang.
+                </div>
+              )}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label htmlFor="tr-from" className="block text-xs text-slate-600 mb-1">
                     Dari Cabang
@@ -1639,7 +1698,7 @@ export function InventoryView({
               </div>
               <button
                 type="submit"
-                disabled={busy}
+                disabled={busy || branches.length < 2 || !trVariantId}
                 className="px-4 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-60 rounded-md"
               >
                 Eksekusi Mutasi Antar-Cabang
@@ -1669,7 +1728,7 @@ export function InventoryView({
                     value={stockSearch}
                     onChange={(e) => setStockSearch(e.target.value)}
                     placeholder="Cari SKU, produk, rak..."
-                    className="pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-md w-48"
+                    className="pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-md w-full sm:w-52"
                   />
                 </div>
                 <div className="inline-flex items-center p-0.5 bg-slate-100 rounded-md">
@@ -1824,24 +1883,49 @@ export function InventoryView({
                 </h2>
               </div>
               <div className="divide-y divide-slate-100">
-                {movements.slice(0, 12).map((mv) => (
-                  <div
-                    key={mv.id}
-                    className="px-5 py-3 flex flex-wrap items-center justify-between gap-2 text-xs"
-                  >
-                    <div>
-                      <span className="font-mono font-medium text-slate-900">{mv.sku}</span>
-                      {' · '}
-                      <span className="text-slate-700">{mv.movementType}</span>
-                      {' · '}
-                      <span className="text-slate-500">{mv.notes}</span>
-                    </div>
-                    <div className="font-mono tabular-nums text-slate-800">
-                      {mv.qtyDelta > 0 ? `+${mv.qtyDelta}` : mv.qtyDelta} pcs (Saldo: {mv.qtyAfter}) ·
-                      HPP {formatIDR(mv.unitCost)}
-                    </div>
-                  </div>
-                ))}
+                {(() => {
+                  const visibleMovements = movements
+                    .filter((mv) => selectedBranchId === 'ALL' || mv.branchId === selectedBranchId)
+                    .slice(0, 15);
+                  if (visibleMovements.length === 0) {
+                    return (
+                      <div className="px-5 py-6 text-center text-xs text-slate-500">
+                        Belum ada riwayat mutasi stok untuk filter cabang saat ini.
+                      </div>
+                    );
+                  }
+                  return visibleMovements.map((mv) => {
+                    const brCode =
+                      branches.find((b) => b.id === mv.branchId)?.code ?? mv.branchId;
+                    return (
+                      <div
+                        key={mv.id}
+                        className="px-5 py-3 flex flex-wrap items-center justify-between gap-2 text-xs"
+                      >
+                        <div>
+                          <span className="font-mono font-semibold text-teal-800 mr-1.5">
+                            [{brCode}]
+                          </span>
+                          <span className="font-mono font-medium text-slate-900">{mv.sku}</span>
+                          {' · '}
+                          <span className="text-slate-700">{mv.movementType}</span>
+                          {' · '}
+                          <span className="text-slate-500">{mv.notes}</span>
+                        </div>
+                        <div className="font-mono tabular-nums text-slate-800 whitespace-nowrap">
+                          {mv.qtyDelta > 0 ? `+${mv.qtyDelta}` : mv.qtyDelta} pcs (Saldo:{' '}
+                          {mv.qtyAfter}) · HPP {formatIDR(mv.unitCost)} ·{' '}
+                          <span className="text-slate-500">
+                            {new Date(mv.createdAt).toLocaleString('id-ID', {
+                              dateStyle: 'short',
+                              timeStyle: 'short',
+                            })}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  });
+                })()}
               </div>
             </div>
           )}
@@ -1855,6 +1939,9 @@ export function InventoryView({
           role="dialog"
           aria-modal="true"
           aria-labelledby="product-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setProductModalOpen(false);
+          }}
         >
           <form
             onSubmit={handleProductSubmit}
@@ -1878,6 +1965,11 @@ export function InventoryView({
             </div>
 
             <div className="flex-1 overflow-y-auto p-5 space-y-4">
+              {errorMsg && (
+                <div className="bg-red-50 border border-red-200 rounded-lg p-3 text-xs text-red-800">
+                  {errorMsg}
+                </div>
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <div>
                   <label htmlFor="prod-sku" className="block text-xs font-medium text-slate-700 mb-1">
@@ -2124,7 +2216,7 @@ export function InventoryView({
                     type="button"
                     aria-label={`Pilih warna ${hex}`}
                     onClick={() => setPAccent(hex)}
-                    className={`w-6 h-6 rounded-md border-2 ${
+                    className={`w-8 h-8 rounded-lg border-2 ${
                       pAccent === hex ? 'border-slate-900 scale-110' : 'border-transparent'
                     }`}
                     style={{ backgroundColor: hex }}
@@ -2299,10 +2391,13 @@ export function InventoryView({
           role="dialog"
           aria-modal="true"
           aria-labelledby="stock-meta-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setMetaModalStock(null);
+          }}
         >
           <form
             onSubmit={handleSaveStockMeta}
-            className="bg-white border border-slate-200 rounded-xl w-full max-w-sm shadow-xl overflow-hidden"
+            className="bg-white border border-slate-200 rounded-xl w-full max-w-sm max-h-[90vh] overflow-y-auto shadow-xl"
           >
             <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
               <h3 id="stock-meta-title" className="text-sm font-semibold text-slate-900">
@@ -2318,6 +2413,11 @@ export function InventoryView({
               </button>
             </div>
             <div className="p-5 space-y-3">
+              {errorMsg && (
+                <div className="bg-red-50 border border-red-200 rounded-lg p-3 text-xs text-red-800">
+                  {errorMsg}
+                </div>
+              )}
               <div className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded p-2.5">
                 <strong className="text-slate-900">{metaModalStock.productName}</strong> · Cabang{' '}
                 <span className="font-mono">{metaModalStock.branchCode}</span>
@@ -2387,6 +2487,9 @@ export function InventoryView({
           role="dialog"
           aria-modal="true"
           aria-labelledby="csv-import-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setImportModalOpen(false);
+          }}
         >
           <form
             onSubmit={handleBulkImportSubmit}
@@ -2409,6 +2512,11 @@ export function InventoryView({
               </button>
             </div>
             <div className="flex-1 overflow-y-auto p-5 space-y-4">
+              {errorMsg && (
+                <div className="bg-red-50 border border-red-200 rounded-lg p-3 text-xs text-red-800">
+                  {errorMsg}
+                </div>
+              )}
               <div className="flex flex-wrap items-center justify-between gap-2 bg-teal-50 border border-teal-200 rounded-lg p-3 text-xs text-teal-950">
                 <span>
                   Unduh template CSV, isi daftar produk di Excel/Google Sheets, lalu unggah file `.csv` di sini.

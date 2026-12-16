@@ -255,3 +255,40 @@ test('computeConsolidatedMetrics subtracts discounts and daily trend, payment br
   assert.equal(prof[0].currentStock, 12);
 });
 
+test('computeDailySalesTrend and computeProductProfitability exclude unshipped Pre-Order lines', () => {
+  const unshippedPoOrder = makeOrder({
+    id: 'ord-po-unshipped',
+    orderCode: 'ORD-PO-UNSHIP',
+    orderType: OrderType.PRE_ORDER,
+    status: OrderStatus.PAID,
+    poRevenueRecognized: false,
+    itemsSubtotal: '500000.00',
+    grandTotal: '500000.00',
+    paidAmount: '500000.00',
+    remainingBalance: '0.00',
+    totalCogs: '0.00',
+    createdAt: '2026-12-15T08:00:00.000Z',
+    items: [
+      {
+        variantId: 'v-po-only',
+        sku: 'PO-ONLY',
+        productName: 'Mesin PO',
+        variantName: 'Batch 1',
+        binLocation: 'ZONE-PO',
+        isPreorder: true,
+        qty: 1,
+        unitPrice: '500000.00',
+        lineSubtotal: '500000.00',
+        unitCogs: '0.00',
+        lineCogs: '0.00',
+        weightGramsTotal: 3000,
+      },
+    ],
+  });
+
+  const trend = computeDailySalesTrend([unshippedPoOrder]);
+  assert.equal(trend.length, 0);
+  const prof = computeProductProfitability([unshippedPoOrder], [], new Map());
+  assert.equal(prof.length, 0);
+});
+

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { KeyRound, UserPlus } from 'lucide-react';
 import type { BranchItem } from '@tokoku/shared/types';
 import type { StaffPortalRole } from './StaffLoginModal';
@@ -21,8 +21,10 @@ interface StaffAccountsCardProps {
 }
 
 export function StaffAccountsCard({ staffToken, branches }: StaffAccountsCardProps) {
-  const activeBranches = branches.filter((b) => b.isActive);
-  const selectableBranches = activeBranches.length > 0 ? activeBranches : branches;
+  const selectableBranches = useMemo(() => {
+    const activeBranches = branches.filter((b) => b.isActive);
+    return activeBranches.length > 0 ? activeBranches : branches;
+  }, [branches]);
 
   const [accounts, setAccounts] = useState<StaffAccountPublic[]>([]);
   const [username, setUsername] = useState('');
@@ -47,18 +49,28 @@ export function StaffAccountsCard({ staffToken, branches }: StaffAccountsCardPro
     if (selectableBranches.length > 0 && !selectableBranches.some((b) => b.id === branchId)) {
       setBranchId(selectableBranches[0].id);
     }
-  }, [selectableBranches, branchId]);
+    if (
+      selectableBranches.length > 0 &&
+      editBranchId !== 'ALL' &&
+      !selectableBranches.some((b) => b.id === editBranchId)
+    ) {
+      setEditBranchId(selectableBranches[0].id);
+    }
+  }, [selectableBranches, branchId, editBranchId]);
 
   const loadAccounts = async () => {
     try {
       const res = await fetch(apiUrl('/api/staff/accounts'), {
         headers: { Authorization: `Bearer ${staffToken}` },
       });
-      if (!res.ok) return;
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setErrorMsg(data.error || 'Gagal memuat daftar akun staf.');
+        return;
+      }
       setAccounts(Array.isArray(data.accounts) ? data.accounts : []);
     } catch {
-      // handled silently
+      setErrorMsg('Gagal terhubung ke server untuk memuat akun staf.');
     }
   };
 
@@ -88,7 +100,7 @@ export function StaffAccountsCard({ staffToken, branches }: StaffAccountsCardPro
           whatsappNumber: whatsappNumber.trim(),
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setErrorMsg(data.error || 'Gagal menambah akun login staf.');
         return;
@@ -122,7 +134,7 @@ export function StaffAccountsCard({ staffToken, branches }: StaffAccountsCardPro
         },
         body: JSON.stringify({ status: nextStatus }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setErrorMsg(data.error || 'Gagal mengubah status akun.');
         return;
@@ -182,7 +194,7 @@ export function StaffAccountsCard({ staffToken, branches }: StaffAccountsCardPro
         },
         body: JSON.stringify(payload),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setErrorMsg(data.error || 'Gagal memperbarui akun staf.');
         return;
@@ -255,6 +267,7 @@ export function StaffAccountsCard({ staffToken, branches }: StaffAccountsCardPro
             id="new-stf-name"
             type="text"
             required
+            minLength={2}
             value={fullName}
             onChange={(e) => setFullName(e.target.value)}
             placeholder="Raka Wijaya"

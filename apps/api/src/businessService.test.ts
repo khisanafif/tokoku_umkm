@@ -892,3 +892,427 @@ test('createApp CORS middleware allows configured multi-origin requests, handles
     if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
   }
 });
+
+test('Duplicate variantId aggregation prevents overselling, and Weighted Average valuation is honored', () => {
+  const filePath = makeTempStorePath('dup-oversell-wavg');
+  try {
+    const store = new PersistentStore(filePath);
+    const service = new BusinessService(store);
+    const snap = store.getSnapshot();
+    const readyVariant = snap.variants.find((v) => !v.isPreorder)!;
+    const stock = snap.stocks.find(
+      (s) => s.branchId === 'br-jkt-01' && s.variantId === readyVariant.id
+    )!;
+    const avail = stock.physicalQty - stock.lockedQty;
+
+    // Duplicate lines summing > available MUST fail in checkoutOrder
+    const halfPlusOne = Math.floor(avail / 2) + 1;
+    assert.throws(
+      () =>
+        service.checkoutOrder({
+          branchId: 'br-jkt-01',
+          customerName: 'Oversell Test',
+          customerWhatsapp: '081234500001',
+          shippingAddress: 'Jl. Test',
+          deliveryMethod: 'PICKUP',
+          distanceKm: 0,
+          paymentMethod: PaymentMethod.QRIS,
+          items: [
+            { variantId: readyVariant.id, qty: halfPlusOne, tierType: PriceTierType.RETAIL },
+            { variantId: readyVariant.id, qty: halfPlusOne, tierType: PriceTierType.RETAIL },
+          ],
+        }),
+      /tidak mencukupi/i
+    );
+
+    // Duplicate lines summing > available MUST also fail in recordPosTransaction
+    assert.throws(
+      () =>
+        service.recordPosTransaction(
+          {
+            branchId: 'br-jkt-01',
+            items: [
+              { variantId: readyVariant.id, qty: halfPlusOne },
+              { variantId: readyVariant.id, qty: halfPlusOne },
+            ],
+            payments: [{ method: PaymentMethod.CASH, amount: '99999999.00' }],
+          },
+          ADMIN_SESSION
+        ),
+      /tidak mencukupi/i
+    );
+
+    // Switch branch to WEIGHTED_AVERAGE and verify COGS uses weightedAvgCost
+    service.updateBranch(
+      'br-jkt-01',
+      { valuationMethod: 'WEIGHTED_AVERAGE' as import('@tokoku/shared/enums').ValuationMethod },
+      ADMIN_SESSION
+    );
+    const afterBranchUpdate = store
+      .getSnapshot()
+      .stocks.find((s) => s.branchId === 'br-jkt-01' && s.variantId === readyVariant.id)!;
+    const res = service.checkoutOrder({
+      branchId: 'br-jkt-01',
+      customerName: 'Weighted Avg Buyer',
+      customerWhatsapp: '081234500002',
+      shippingAddress: 'Jl. Test',
+      deliveryMethod: 'PICKUP',
+      distanceKm: 0,
+      paymentMethod: PaymentMethod.QRIS,
+      items: [{ variantId: readyVariant.id, qty: 1, tierType: PriceTierType.RETAIL }],
+    });
+    assert.equal(res.order.items[0].unitCogs, afterBranchUpdate.weightedAvgCost);
+  } finally {
+    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+  }
+});
+
+test('Vouchers, Customer CRM Member verification, POS Shift Cash Movements, and Pure PO Shipping GL stay balanced', () => {
+  const filePath = makeTempStorePath('vouchers-crm-shift-po');
+  try {
+    const store = new PersistentStore(filePath);
+    const service = new BusinessService(store);
+    const snap = store.getSnapshot();
+    const readyVariant = snap.variants.find((v) => !v.isPreorder)!;
+    const poVariant = snap.variants.find((v) => v.isPreorder)!;
+
+    // 1. Create Voucher HEMAT10 (10% max 50,000)
+    const voucher = service.createVoucher(
+      {
+        code: 'HEMAT10',
+        name: 'Promo Hemat 10%',
+        discountType: 'PERCENT',
+        discountValue: '10.00',
+        maxDiscountAmount: '50000.00',
+        minOrderAmount: '50000.00',
+        maxUsageCount: 5,
+      },
+      ADMIN_SESSION
+    );
+    assert.equal(voucher.code, 'HEMAT10');
+
+    // 2. Unregistered buyer requesting MEMBER tier on storefront gets RETAIL basePrice
+    const anonRes = service.checkoutOrder({
+      branchId: 'br-jkt-01',
+      customerName: 'Pembeli Baru',
+      customerWhatsapp: '081299990001',
+      shippingAddress: 'Ambil di toko',
+      deliveryMethod: 'PICKUP',
+      distanceKm: 0,
+      paymentMethod: PaymentMethod.QRIS,
+      voucherCode: 'HEMAT10',
+      items: [{ variantId: readyVariant.id, qty: 1, tierType: PriceTierType.MEMBER }],
+    });
+    assert.equal(anonRes.order.items[0].unitPrice, readyVariant.basePrice);
+    assert.equal(anonRes.order.voucherCode, 'HEMAT10');
+    assert.ok(Number(anonRes.order.discountTotal) > 0);
+    assert.equal(store.getSnapshot().vouchers.find((v) => v.id === voucher.id)?.usedCount, 1);
+
+    // Buyer was auto-upserted into CRM; Admin promotes them to MEMBER -> next checkout gets memberPrice automatically
+    const savedCust = store
+      .getSnapshot()
+      .customers.find((c) => c.whatsapp === '6281299990001')!;
+    assert.ok(savedCust);
+    assert.equal(savedCust.orderCount, 1);
+    service.updateCustomer(savedCust.id, { tier: PriceTierType.MEMBER }, ADMIN_SESSION);
+
+    const memberRes = service.checkoutOrder({
+      branchId: 'br-jkt-01',
+      customerName: 'Pembeli Baru',
+      customerWhatsapp: '081299990001',
+      shippingAddress: 'Ambil di toko',
+      deliveryMethod: 'PICKUP',
+      distanceKm: 0,
+      paymentMethod: PaymentMethod.QRIS,
+      items: [{ variantId: readyVariant.id, qty: 1, tierType: PriceTierType.RETAIL }],
+    });
+    assert.equal(memberRes.order.items[0].unitPrice, readyVariant.memberPrice);
+
+    // Cancel first order -> voucher usage decrements back to 0
+    service.cancelOrRefundOrder(anonRes.order.id, { reason: 'Tes retur voucher' }, ADMIN_SESSION);
+    assert.equal(store.getSnapshot().vouchers.find((v) => v.id === voucher.id)?.usedCount, 0);
+
+    // 3. POS Shift Cash Movement (CASH_OUT + BANK_DROP + CASH_IN) updates expectedCash & posts balanced GL
+    const shift = service.openPosShift(
+      { branchId: 'br-jkt-01', cashierName: 'Rina', openingCash: '500000.00' },
+      ADMIN_SESSION
+    );
+    const outMv = service.recordShiftCashMovement(
+      shift.id,
+      { type: 'CASH_OUT', amount: '50000.00', category: 'Kemasan', notes: 'Plastik' },
+      ADMIN_SESSION
+    );
+    assert.equal(outMv.shift.expectedCash, '450000.00');
+    assert.equal(outMv.journal.expenseCategory, 'Kemasan');
+    assert.equal(outMv.journal.totalDebit, outMv.journal.totalCredit);
+
+    const dropMv = service.recordShiftCashMovement(
+      shift.id,
+      { type: 'BANK_DROP', amount: '200000.00', category: 'Setor Owner', notes: 'Setor siang' },
+      ADMIN_SESSION
+    );
+    assert.equal(dropMv.shift.expectedCash, '250000.00');
+
+    // Cannot take more cash than expectedCash
+    assert.throws(
+      () =>
+        service.recordShiftCashMovement(
+          shift.id,
+          { type: 'CASH_OUT', amount: '300000.00', category: 'Lain', notes: 'Berlebih' },
+          ADMIN_SESSION
+        ),
+      /tidak mencukupi/i
+    );
+
+    // 4. Unfulfilled Pure Pre-Order shipping update adjusts 2103 (NOT 4102) so PO fulfillment doesn't double-count 4102
+    const poOrder = service.checkoutOrder({
+      branchId: 'br-jkt-01',
+      customerName: 'Dewi PO',
+      customerWhatsapp: '081299990005',
+      shippingAddress: 'Jl. Gatot Subroto',
+      deliveryMethod: 'STORE_COURIER',
+      distanceKm: 2,
+      paymentMethod: PaymentMethod.QRIS,
+      preorderPaymentOption: PreOrderPaymentOption.FULL_PAYMENT,
+      items: [{ variantId: poVariant.id, qty: 1, tierType: PriceTierType.RETAIL }],
+    });
+    const oldShip = poOrder.order.shippingCost;
+    const newShip = (Number(oldShip) + 15000).toFixed(2);
+    service.updateOrderShipping(
+      poOrder.order.id,
+      { shippingCost: newShip, shippingNote: 'Tambahan packing kayu' },
+      ADMIN_SESSION
+    );
+    const shipAdjJournal = store
+      .getSnapshot()
+      .journals.find((j) => j.referenceType === 'SHIPPING_ADJUSTMENT' && j.referenceId === poOrder.order.orderCode)!;
+    assert.ok(
+      shipAdjJournal.lines.some((l) => l.accountCode === '2103' && l.credit === '15000.00'),
+      'Unfulfilled pure PO shipping increase must credit 2103, not 4102'
+    );
+
+    // Settle remaining 15k -> pack -> ship -> verify 2103 nets to 0 and 4102 equals newShip (no double counting)
+    service.confirmOrderPayment(
+      poOrder.order.id,
+      { paymentMethod: PaymentMethod.BANK_TRANSFER, amount: '15000.00' },
+      ADMIN_SESSION
+    );
+    service.advanceOrderStatus(poOrder.order.id, OrderStatus.PACKED, ADMIN_SESSION);
+    service.advanceOrderStatus(poOrder.order.id, OrderStatus.SHIPPED, ADMIN_SESSION);
+
+    const poJournals = store
+      .getSnapshot()
+      .journals.filter((j) => j.referenceId === poOrder.order.orderCode);
+    const credit4102 = poJournals
+      .flatMap((j) => j.lines)
+      .filter((l) => l.accountCode === '4102')
+      .reduce((acc, l) => acc + Number(l.credit) - Number(l.debit), 0);
+    assert.equal(credit4102.toFixed(2), newShip);
+
+    // 5. Operating expense stores expenseCategory cleanly
+    const exp = service.recordOperatingExpense(
+      {
+        branchId: 'br-jkt-01',
+        category: 'Listrik & Air',
+        description: 'Token PLN',
+        amount: '120000.00',
+        paymentSource: 'CASH',
+      },
+      ADMIN_SESSION
+    );
+    assert.equal(exp.journal.expenseCategory, 'Listrik & Air');
+  } finally {
+    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+  }
+});
+
+test('Regression suite: free 100%-voucher order, POS mixed-cart PAID & non-cash cap, transfer GL, PO unpaid ship guard, voucher/customer/backup validation', () => {
+  const filePath = makeTempStorePath('regression-sweep');
+  try {
+    const store = new PersistentStore(filePath);
+    const service = new BusinessService(store);
+    const snap = store.getSnapshot();
+    const readyVariant = snap.variants.find((v) => !v.isPreorder)!;
+    const poVariant = snap.variants.find((v) => v.isPreorder)!;
+
+    // 1. 100%-discounted free order settles immediately as PAID even in MANUAL_PENDING mode
+    service.updateStoreSettings({ onlinePaymentVerification: 'MANUAL_PENDING' }, ADMIN_SESSION);
+    service.createVoucher(
+      {
+        code: 'GRATIS100',
+        name: 'Promo Gratis 100%',
+        discountType: 'PERCENT',
+        discountValue: '100.00',
+      },
+      ADMIN_SESSION
+    );
+    const freeOrder = service.checkoutOrder({
+      branchId: 'br-jkt-01',
+      customerName: 'Rani Gratis',
+      customerWhatsapp: '081288881111',
+      shippingAddress: 'Ambil di Toko',
+      deliveryMethod: 'PICKUP',
+      distanceKm: 0,
+      paymentMethod: PaymentMethod.QRIS,
+      voucherCode: 'GRATIS100',
+      items: [{ variantId: readyVariant.id, qty: 1, tierType: PriceTierType.RETAIL }],
+    });
+    assert.equal(freeOrder.order.grandTotal, '0.00');
+    assert.equal(freeOrder.order.status, OrderStatus.PAID);
+    assert.equal(freeOrder.order.remainingBalance, '0.00');
+    assert.equal(freeOrder.journal.totalDebit, freeOrder.journal.totalCredit);
+
+    // 2. updateVoucher switching FIXED (50,000) -> PERCENT must reject > 100%
+    const fixedVch = service.createVoucher(
+      {
+        code: 'FIX50K',
+        name: 'Fixed 50k',
+        discountType: 'FIXED',
+        discountValue: '50000.00',
+      },
+      ADMIN_SESSION
+    );
+    assert.throws(
+      () => service.updateVoucher(fixedVch.id, { discountType: 'PERCENT' }, ADMIN_SESSION),
+      /100%/i
+    );
+
+    // 3. POS mixed Ready+PO cart stays PAID (not terminal COMPLETED), records posShiftId, and rejects non-cash overpayment
+    const shift = service.openPosShift(
+      { branchId: 'br-jkt-01', cashierName: 'Kasir Reg', openingCash: '200000.00' },
+      ADMIN_SESSION
+    );
+    const totalMixedPrice = (
+      Number(readyVariant.basePrice) + Number(poVariant.basePrice)
+    ).toFixed(2);
+    const posMixed = service.recordPosTransaction(
+      {
+        branchId: 'br-jkt-01',
+        posShiftId: shift.id,
+        items: [
+          { variantId: readyVariant.id, qty: 1 },
+          { variantId: poVariant.id, qty: 1 },
+        ],
+        payments: [{ method: PaymentMethod.QRIS, amount: totalMixedPrice }],
+      },
+      ADMIN_SESSION
+    );
+    assert.equal(posMixed.order.status, OrderStatus.PAID);
+    assert.equal(posMixed.order.posShiftId, shift.id);
+
+    assert.throws(
+      () =>
+        service.recordPosTransaction(
+          {
+            branchId: 'br-jkt-01',
+            posShiftId: shift.id,
+            items: [{ variantId: readyVariant.id, qty: 1 }],
+            payments: [
+              {
+                method: PaymentMethod.QRIS,
+                amount: (Number(readyVariant.basePrice) + 50000).toFixed(2),
+              },
+            ],
+          },
+          ADMIN_SESSION
+        ),
+      /non-tunai/i
+    );
+
+    // 4. transferInventory posts balanced inter-branch clearing GL (1199 nets to 0.00)
+    const beforeJournalsLen = store.getSnapshot().journals.length;
+    service.transferInventory(
+      {
+        fromBranchId: 'br-jkt-01',
+        toBranchId: 'br-bdg-02',
+        variantId: readyVariant.id,
+        qty: 1,
+      },
+      ADMIN_SESSION
+    );
+    const newTransferJournals = store
+      .getSnapshot()
+      .journals.slice(0, store.getSnapshot().journals.length - beforeJournalsLen)
+      .filter((j) => j.referenceType === 'STOCK_TRANSFER');
+    assert.equal(newTransferJournals.length, 2);
+    const net1199 = newTransferJournals
+      .flatMap((j) => j.lines)
+      .filter((l) => l.accountCode === '1199')
+      .reduce((acc, l) => acc + Number(l.debit) - Number(l.credit), 0);
+    assert.equal(net1199, 0);
+
+    // 5. Unpaid DP Pre-Order cannot be shipped until remaining balance is settled,
+    // and shipping increase + final payment splits 1103 vs 2103 without driving 1103 negative
+    service.updateStoreSettings({ onlinePaymentVerification: 'AUTO_PAID' }, ADMIN_SESSION);
+    const poDp = service.checkoutOrder({
+      branchId: 'br-jkt-01',
+      customerName: 'Tono PO',
+      customerWhatsapp: '081288882222',
+      shippingAddress: 'Jl. Sudirman 10',
+      deliveryMethod: 'STORE_COURIER',
+      distanceKm: 2,
+      paymentMethod: PaymentMethod.QRIS,
+      preorderPaymentOption: PreOrderPaymentOption.DOWN_PAYMENT,
+      items: [{ variantId: poVariant.id, qty: 1, tierType: PriceTierType.RETAIL }],
+    });
+    service.advanceOrderStatus(poDp.order.id, OrderStatus.PACKED, ADMIN_SESSION);
+    assert.throws(
+      () => service.advanceOrderStatus(poDp.order.id, OrderStatus.SHIPPED, ADMIN_SESSION),
+      /belum lunas/i
+    );
+
+    // Add 10k shipping -> creates 10k in 1103; then settle entire remainingBalance -> 1103 nets to 0.00!
+    const nextShip = (Number(poDp.order.shippingCost) + 10000).toFixed(2);
+    const updatedPo = service.updateOrderShipping(
+      poDp.order.id,
+      { shippingCost: nextShip, shippingNote: 'Asuransi ekspedisi' },
+      ADMIN_SESSION
+    );
+    service.confirmOrderPayment(
+      poDp.order.id,
+      { paymentMethod: PaymentMethod.BANK_TRANSFER, amount: updatedPo.remainingBalance },
+      ADMIN_SESSION
+    );
+    const po1103Net = store
+      .getSnapshot()
+      .journals.filter((j) => j.referenceId === poDp.order.orderCode)
+      .flatMap((j) => j.lines)
+      .filter((l) => l.accountCode === '1103')
+      .reduce((acc, l) => acc + Number(l.debit) - Number(l.credit), 0);
+    assert.equal(po1103Net, 0, 'COA 1103 must net cleanly to 0 after split 1103/2103 PO settlement');
+
+    // 6. Duplicate customer WA/email rejection & short WhatsApp rejection
+    const c1 = service.createOrUpdateCustomer(
+      { name: 'Pelanggan Satu', whatsapp: '081311112222', email: 'satu@toko.id' },
+      ADMIN_SESSION
+    );
+    const c2 = service.createOrUpdateCustomer(
+      { name: 'Pelanggan Dua', whatsapp: '081333334444', email: 'dua@toko.id' },
+      ADMIN_SESSION
+    );
+    assert.throws(
+      () => service.updateCustomer(c2.id, { whatsapp: c1.whatsapp }, ADMIN_SESSION),
+      /sudah digunakan/i
+    );
+    assert.throws(
+      () => service.updateCustomer(c2.id, { whatsapp: '123' }, ADMIN_SESSION),
+      /minimal 6 digit/i
+    );
+
+    // 7. restoreStoreBackup rejects backup with zero active branches
+    const exported = service.exportStoreBackup();
+    assert.throws(
+      () =>
+        service.restoreStoreBackup(
+          {
+            ...exported,
+            branches: exported.branches.map((b) => ({ ...b, isActive: false })),
+          },
+          ADMIN_SESSION
+        ),
+      /minimal harus ada 1 cabang yang berstatus aktif/i
+    );
+  } finally {
+    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+  }
+});

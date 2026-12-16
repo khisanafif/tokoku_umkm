@@ -240,7 +240,7 @@ export async function createPreOrderGoogleForm(
   ).map((label) => ({ value: label }));
 
   // Add Pre-Order / Restock request questions via batchUpdate
-  await fetch(`https://forms.googleapis.com/v1/forms/${safeFormId}:batchUpdate`, {
+  const updateRes = await fetch(`https://forms.googleapis.com/v1/forms/${safeFormId}:batchUpdate`, {
     method: 'POST',
     headers: authHeaders(accessToken, { 'Content-Type': 'application/json' }),
     body: JSON.stringify({
@@ -292,6 +292,9 @@ export async function createPreOrderGoogleForm(
       ],
     }),
   });
+  if (!updateRes.ok) {
+    throw new Error(`Google Form dibuat, tetapi gagal mengisi daftar pertanyaan (${updateRes.status}).`);
+  }
 
   return {
     formId: form.formId,

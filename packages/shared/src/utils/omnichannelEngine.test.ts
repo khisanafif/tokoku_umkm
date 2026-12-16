@@ -18,17 +18,27 @@ import {
 } from '../enums';
 import {
   calculateFifoCogs,
+  calculateGatewayFee,
   calculateShippingQuotes,
+  calculateVoucherDiscount,
   calculateWeightedAverageCost,
   canTransitionOrderStatus,
   createReversalJournal,
   generateDoubleEntryJournalForOrder,
   generatePaymentSettlementJournal,
+  generatePreorderFulfillmentJournal,
+  generateShiftCashMovementJournal,
   renderWhatsAppTemplate,
   resolveUnitPrice,
   selectNearestFulfillmentBranch,
 } from './omnichannelEngine';
-import type { BranchItem, BranchStockItem, OrderItemRecord, ProductVariantItem } from '../types/omnichannel';
+import type {
+  BranchItem,
+  BranchStockItem,
+  OrderItemRecord,
+  ProductVariantItem,
+  VoucherItem,
+} from '../types/omnichannel';
 
 test('Decimal arithmetic has zero floating point drift', () => {
   assert.equal(decAdd('0.10', '0.20'), '0.30');
@@ -257,6 +267,16 @@ test('Double-Entry GL balances Ready-Stock and books Pre-Order DP as Unearned Re
   assert.equal(jMixed.totalDebit, jMixed.totalCredit);
   assert.ok(jMixed.lines.some((l) => l.accountCode === '2103' && l.credit === '80000.00'));
 
+  // Mixed-cart PO fulfillment MUST reclassify net PO revenue (80,000, not gross 100,000) so 2103 zeroes cleanly
+  const jMixedFulfill = generatePreorderFulfillmentJournal({
+    order: mixedDiscountOrder,
+    poCogsTotal: '45000.00',
+    journalSequence: 41,
+  });
+  assert.equal(jMixedFulfill.totalDebit, jMixedFulfill.totalCredit);
+  assert.ok(jMixedFulfill.lines.some((l) => l.accountCode === '2103' && l.debit === '80000.00'));
+  assert.ok(jMixedFulfill.lines.some((l) => l.accountCode === '4101' && l.credit === '80000.00'));
+
   // Low-value UMKM transaction where VA flat fee (4000) exceeds paid amount (2000) stays balanced
   const lowValueVaOrder: OrderItemRecord = {
     ...readyOrder,
@@ -399,4 +419,138 @@ test('Order State Machine, Tiered Pricing, Shipping Quotes & WhatsApp Template R
     rendered,
     'Halo Rina, order ORD-99 (READY-STOCK) di Jakarta Pusat total Rp 176.500.'
   );
+});
+
+test('calculateVoucherDiscount enforces percentage cap, min spend, expiry, quota, and active flag', () => {
+  const pctVoucher: VoucherItem = {
+    id: 'vch-1',
+    code: 'HEMAT10',
+    name: 'Diskon 10%',
+    discountType: 'PERCENT',
+    discountValue: '10.00',
+    maxDiscountAmount: '20000.00',
+    minOrderAmount: '50000.00',
+    maxUsageCount: 2,
+    usedCount: 0,
+    expiresAt: '2026-12-31',
+    isActive: true,
+    createdAt: '2026-12-01T00:00:00Z',
+  };
+
+  // Normal 10% under cap
+  const res1 = calculateVoucherDiscount(pctVoucher, '100000.00', new Date('2026-12-16T00:00:00Z'));
+  assert.equal(res1.valid, true);
+  assert.equal(res1.discountAmount, '10000.00');
+
+  // Capped at maxDiscountAmount
+  const resCap = calculateVoucherDiscount(pctVoucher, '500000.00', new Date('2026-12-16T00:00:00Z'));
+  assert.equal(resCap.valid, true);
+  assert.equal(resCap.discountAmount, '20000.00');
+
+  // Below min order amount
+  const resMin = calculateVoucherDiscount(pctVoucher, '30000.00', new Date('2026-12-16T00:00:00Z'));
+  assert.equal(resMin.valid, false);
+
+  // Expired
+  const resExp = calculateVoucherDiscount(pctVoucher, '100000.00', new Date('2027-01-05T00:00:00Z'));
+  assert.equal(resExp.valid, false);
+
+  // Quota exhausted
+  const resQuota = calculateVoucherDiscount({ ...pctVoucher, usedCount: 2 }, '100000.00', new Date('2026-12-16T00:00:00Z'));
+  assert.equal(resQuota.valid, false);
+
+  // Fixed voucher clamped to subtotal
+  const fixedVoucher: VoucherItem = {
+    ...pctVoucher,
+    code: 'POTONG50K',
+    discountType: 'FIXED',
+    discountValue: '50000.00',
+    minOrderAmount: '0.00',
+  };
+  const resFixed = calculateVoucherDiscount(fixedVoucher, '35000.00', new Date('2026-12-16T00:00:00Z'));
+  assert.equal(resFixed.valid, true);
+  assert.equal(resFixed.discountAmount, '35000.00');
+});
+
+test('generateShiftCashMovementJournal emits balanced GL for CASH_OUT, BANK_DROP, and CASH_IN', () => {
+  const jOut = generateShiftCashMovementJournal({
+    branchId: 'br-jkt-01',
+    branchName: 'Jakarta Pusat',
+    shiftCode: 'SHF-JKT-101',
+    journalSequence: 1,
+    movement: {
+      id: 'cmv-1',
+      type: 'CASH_OUT',
+      amount: '25000.00',
+      category: 'Kemasan',
+      notes: 'Beli plastik kresek',
+      recordedBy: 'Kasir A',
+      createdAt: '2026-12-16T05:00:00Z',
+    },
+  });
+  assert.equal(jOut.totalDebit, '25000.00');
+  assert.equal(jOut.totalCredit, '25000.00');
+  assert.equal(jOut.expenseCategory, 'Kemasan');
+  assert.ok(jOut.lines.some((l) => l.accountCode === '6101' && l.debit === '25000.00'));
+  assert.ok(jOut.lines.some((l) => l.accountCode === '1101' && l.credit === '25000.00'));
+
+  const jDrop = generateShiftCashMovementJournal({
+    branchId: 'br-jkt-01',
+    branchName: 'Jakarta Pusat',
+    shiftCode: 'SHF-JKT-101',
+    journalSequence: 2,
+    movement: {
+      id: 'cmv-2',
+      type: 'BANK_DROP',
+      amount: '500000.00',
+      category: 'Setor Owner',
+      notes: 'Setor siang',
+      recordedBy: 'Kasir A',
+      createdAt: '2026-12-16T06:00:00Z',
+    },
+  });
+  assert.equal(jDrop.totalDebit, '500000.00');
+  assert.equal(jDrop.totalCredit, '500000.00');
+  assert.ok(jDrop.lines.some((l) => l.accountCode === '1102' && l.debit === '500000.00'));
+  assert.ok(jDrop.lines.some((l) => l.accountCode === '1101' && l.credit === '500000.00'));
+});
+
+test('Edge cases: zero gateway fee, empty weighted average cost, WhatsApp template case-insensitivity & unpaid status', () => {
+  assert.equal(calculateGatewayFee(PaymentMethod.VIRTUAL_ACCOUNT, '0.00'), '0.00');
+  assert.equal(calculateGatewayFee(PaymentMethod.QRIS, '0.00'), '0.00');
+  assert.equal(calculateWeightedAverageCost(0, '50000.00', 5, '80000.00'), '80000.00');
+
+  const unpaidOrder: OrderItemRecord = {
+    id: 'ord-unpaid-wa',
+    orderCode: 'ORD-WA-0099',
+    branchId: 'br-jkt-01',
+    branchName: 'Cabang Jakarta',
+    channel: SalesChannel.ONLINE,
+    orderType: OrderType.READY_STOCK,
+    status: OrderStatus.PENDING,
+    customerName: 'Siti',
+    customerWhatsapp: '081200009999',
+    shippingAddress: 'Jl. Kebon Jeruk',
+    buyerNote: '',
+    courierName: 'Kurir Toko',
+    itemsSubtotal: '100000.00',
+    discountTotal: '0.00',
+    taxTotal: '0.00',
+    shippingCost: '10000.00',
+    gatewayAdminFee: '0.00',
+    grandTotal: '110000.00',
+    paidAmount: '0.00',
+    remainingBalance: '110000.00',
+    totalCogs: '50000.00',
+    items: [],
+    payments: [],
+    createdAt: '2026-12-16T00:00:00Z',
+  };
+  const rendered = renderWhatsAppTemplate(
+    'Halo {{CUSTOMER_NAME}}, pesanan {{ORDER_CODE}} status: {{payment_status}}',
+    unpaidOrder
+  );
+  assert.ok(rendered.includes('Siti'));
+  assert.ok(rendered.includes('ORD-WA-0099'));
+  assert.ok(rendered.includes('MENUNGGU PEMBAYARAN'));
 });

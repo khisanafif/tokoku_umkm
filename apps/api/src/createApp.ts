@@ -126,7 +126,7 @@ export function createApp(options: CreateAppOptions = {}): NiagaOmniAppBundle {
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Origin', allowsWildcard ? '*' : normalizedOrigin);
       res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization,X-Setup-Token');
       res.setHeader('Access-Control-Max-Age', '86400');
     }
 

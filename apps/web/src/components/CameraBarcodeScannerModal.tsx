@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Camera, CheckCircle2, Keyboard, VideoOff, X } from 'lucide-react';
+import { useModalEscape } from '../lib/formatInput';
 
 interface BarcodeDetectorResult {
   rawValue?: string;
@@ -66,6 +67,10 @@ export function CameraBarcodeScannerModal({
   const lastCodeRef = useRef<{ code: string; at: number }>({ code: '', at: 0 });
   const onDetectedRef = useRef(onDetected);
   onDetectedRef.current = onDetected;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  useModalEscape(open, () => onCloseRef.current());
 
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [detectorSupported, setDetectorSupported] = useState<boolean>(true);
@@ -138,12 +143,14 @@ export function CameraBarcodeScannerModal({
                   lastCodeRef.current.code === raw && now - lastCodeRef.current.at < 1400;
                 if (!isSameRecent) {
                   lastCodeRef.current = { code: raw, at: now };
-                  playCashierBeep('success');
                   const feedback = onDetectedRef.current(raw);
+                  if (!continuous) {
+                    playCashierBeep('success');
+                  }
                   setLastScannedBanner(feedback || `Terdeteksi: ${raw}`);
                   if (!continuous) {
                     stopped = true;
-                    onClose();
+                    onCloseRef.current();
                     return;
                   }
                 }
@@ -179,7 +186,7 @@ export function CameraBarcodeScannerModal({
         stream.getTracks().forEach((t) => t.stop());
       }
     };
-  }, [open, continuous, onClose]);
+  }, [open, continuous]);
 
   if (!open) return null;
 
@@ -187,12 +194,14 @@ export function CameraBarcodeScannerModal({
     e.preventDefault();
     const clean = manualCode.trim();
     if (!clean) return;
-    playCashierBeep('success');
-    const feedback = onDetected(clean);
+    const feedback = onDetectedRef.current(clean);
+    if (!continuous) {
+      playCashierBeep('success');
+    }
     setLastScannedBanner(feedback || `Kode dimasukkan: ${clean}`);
     setManualCode('');
     if (!continuous) {
-      onClose();
+      onCloseRef.current();
     }
   };
 

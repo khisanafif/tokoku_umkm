@@ -49,7 +49,12 @@ export function createStaffRouter(
 ): express.Router {
   const router = express.Router();
   const runWrite = <T>(fn: () => T): Promise<T> =>
-    store ? store.runAtomic(fn) : Promise.resolve().then(fn);
+    store
+      ? store.runAtomic(() => {
+          staffAuth.syncFromSnapshot(store.getSnapshot());
+          return fn();
+        })
+      : Promise.resolve().then(fn);
 
   router.get('/status', (_req, res) => {
     res.json(staffAuth.getPublicStatus());
@@ -200,16 +205,23 @@ export function createStaffRouter(
     }
     try {
       const role: StaffPortalRole = parsed.data.role;
-      const created = await runWrite(() =>
-        staffAuth.createStaffAccount({
+      const trimmedBranchId = parsed.data.branchId?.trim() || '';
+      const created = await runWrite(() => {
+        if (role !== 'ADMIN' && trimmedBranchId && store) {
+          const validBranch = store.getSnapshot().branches.some((b) => b.id === trimmedBranchId);
+          if (!validBranch) {
+            throw new Error(`Cabang "${trimmedBranchId}" tidak ditemukan.`);
+          }
+        }
+        return staffAuth.createStaffAccount({
           username: parsed.data.username,
           password: parsed.data.password,
           fullName: parsed.data.fullName,
           role,
-          branchId: parsed.data.branchId || '',
+          branchId: trimmedBranchId,
           whatsappNumber: parsed.data.whatsappNumber,
-        })
-      );
+        });
+      });
       res.status(201).json({ account: created });
     } catch (err) {
       res.status(400).json({
@@ -224,9 +236,19 @@ export function createStaffRouter(
       return res.status(400).json({ error: 'Data pembaruan akun staf tidak valid.' });
     }
     try {
-      const updated = await runWrite(() =>
-        staffAuth.updateStaffAccount(String(req.params.id), parsed.data)
-      );
+      const trimmedBranchId = parsed.data.branchId?.trim();
+      const updated = await runWrite(() => {
+        if (trimmedBranchId && trimmedBranchId !== 'ALL' && store) {
+          const validBranch = store.getSnapshot().branches.some((b) => b.id === trimmedBranchId);
+          if (!validBranch) {
+            throw new Error(`Cabang "${trimmedBranchId}" tidak ditemukan.`);
+          }
+        }
+        return staffAuth.updateStaffAccount(String(req.params.id), {
+          ...parsed.data,
+          branchId: trimmedBranchId || undefined,
+        });
+      });
       res.json({ account: updated });
     } catch (err) {
       res.status(400).json({

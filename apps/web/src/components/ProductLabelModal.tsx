@@ -21,6 +21,7 @@ import {
   type BarcodeSourceType,
 } from '@tokoku/shared/barcode';
 import { BarcodeSvg } from './BarcodeSvg';
+import { useModalEscape } from '../lib/formatInput';
 import { CameraBarcodeScannerModal } from './CameraBarcodeScannerModal';
 import type { BranchItem, ProductVariantItem } from '@tokoku/shared/types';
 
@@ -144,13 +145,43 @@ export function ProductLabelModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, selectedVariantId]);
 
+  useModalEscape(open, onClose);
+
   useEffect(() => {
     return () => {
       document.body.classList.remove('print-mode-stickers');
     };
   }, []);
 
-  if (!open || !selectedVariant) return null;
+  if (!open) return null;
+
+  if (!selectedVariant) {
+    const emptyDialog = (
+      <div
+        className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50"
+        role="dialog"
+        aria-modal="true"
+        onClick={(e) => {
+          if (e.target === e.currentTarget) onClose();
+        }}
+      >
+        <div className="bg-white border border-slate-200 rounded-xl w-full max-w-sm p-6 text-center space-y-3 shadow-xl">
+          <h3 className="text-base font-semibold text-slate-900">Belum Ada Produk</h3>
+          <p className="text-xs text-slate-600">
+            Tambahkan minimal 1 produk di menu <strong>Produk &amp; Stok</strong> terlebih dahulu sebelum mencetak stiker barcode.
+          </p>
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg"
+          >
+            Mengerti
+          </button>
+        </div>
+      </div>
+    );
+    return typeof document !== 'undefined' ? createPortal(emptyDialog, document.body) : emptyDialog;
+  }
 
   const previewResolution = resolveEffectiveBarcode(
     {
@@ -276,7 +307,6 @@ export function ProductLabelModal({
     };
     window.addEventListener('afterprint', cleanup, { once: true });
     window.print();
-    window.setTimeout(cleanup, 1000);
   };
 
   const buildCurrentStickerSvg = () =>

@@ -4,6 +4,7 @@ import { FileText, MessageSquare, Printer, Receipt, X } from 'lucide-react';
 import { decCompare, formatIDR } from '@tokoku/shared/decimal';
 import type { OrderItemRecord, StoreSettings } from '@tokoku/shared/types';
 import { normalizeWaPhone } from '../lib/imageUpload';
+import { useModalEscape } from '../lib/formatInput';
 
 interface OrderReceiptModalProps {
   order: OrderItemRecord | null;
@@ -46,7 +47,12 @@ export function OrderReceiptModal({
     };
   }, []);
 
+  useModalEscape(Boolean(order), onClose);
+
   if (!order) return null;
+
+  const isVoidOrder = order.status === 'CANCELLED' || order.status === 'REFUNDED';
+  const showRemainingBalance = !isVoidOrder && decCompare(order.remainingBalance, '0.00') > 0;
 
   const formattedDate = new Date(order.createdAt).toLocaleString('id-ID', {
     dateStyle: 'medium',
@@ -56,9 +62,6 @@ export function OrderReceiptModal({
   const handlePrint = () => {
     document.body.classList.add('print-mode-receipt');
     window.print();
-    window.setTimeout(() => {
-      document.body.classList.remove('print-mode-receipt');
-    }, 600);
   };
 
   const buildWhatsappReceiptText = () => {
@@ -88,10 +91,10 @@ export function OrderReceiptModal({
     }
     lines.push(`*TOTAL  : ${formatIDR(order.grandTotal)}*`);
     lines.push(`Dibayar : ${formatIDR(order.paidAmount)}`);
-    if (decCompare(order.remainingBalance, '0.00') > 0) {
+    if (showRemainingBalance) {
       lines.push(`Sisa    : *${formatIDR(order.remainingBalance)}*`);
     }
-    if (storeSettings.bankAccountInfo && decCompare(order.remainingBalance, '0.00') > 0) {
+    if (storeSettings.bankAccountInfo && showRemainingBalance) {
       lines.push(`----------------------------`);
       lines.push(`Info Transfer:\n${storeSettings.bankAccountInfo}`);
     }
@@ -114,17 +117,20 @@ export function OrderReceiptModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="receipt-modal-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
       <div className="bg-white border border-slate-200 rounded-xl w-full max-w-2xl max-h-[90vh] flex flex-col shadow-xl overflow-hidden print-modal-shell">
         {/* Toolbar (hidden in print) */}
-        <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 no-print">
-          <div className="flex items-center gap-2">
-            <h2 id="receipt-modal-title" className="text-sm font-semibold text-slate-900">
+        <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2.5 no-print">
+          <div className="flex items-center gap-2 min-w-0">
+            <h2 id="receipt-modal-title" className="text-sm font-semibold text-slate-900 truncate">
               Cetak Dokumen · <span className="font-mono">{order.orderCode}</span>
             </h2>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <div className="inline-flex items-center p-0.5 bg-slate-100 rounded-md">
               <button
                 type="button"
@@ -254,37 +260,39 @@ export function OrderReceiptModal({
                 </div>
               </div>
 
-              <table className="w-full text-xs border-t border-b border-slate-200">
-                <thead className="bg-slate-50 text-slate-600">
-                  <tr>
-                    <th className="text-left font-medium py-2.5 px-3">Produk &amp; SKU</th>
-                    <th className="text-right font-medium py-2.5 px-2">Qty</th>
-                    <th className="text-right font-medium py-2.5 px-2">Harga Satuan</th>
-                    <th className="text-right font-medium py-2.5 px-3">Subtotal</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {order.items.map((item, idx) => (
-                    <tr key={`${item.variantId}-${idx}`}>
-                      <td className="py-2.5 px-3">
-                        <div className="font-medium text-slate-900">{item.productName}</div>
-                        <div className="text-slate-500 font-mono">
-                          {item.sku} · {item.variantName}
-                        </div>
-                      </td>
-                      <td className="py-2.5 px-2 text-right font-mono tabular-nums text-slate-800">
-                        {item.qty}
-                      </td>
-                      <td className="py-2.5 px-2 text-right font-mono tabular-nums text-slate-700">
-                        {formatIDR(item.unitPrice)}
-                      </td>
-                      <td className="py-2.5 px-3 text-right font-mono tabular-nums font-medium text-slate-900">
-                        {formatIDR(item.lineSubtotal)}
-                      </td>
+              <div className="overflow-x-auto -mx-2 px-2">
+                <table className="w-full min-w-[420px] text-xs border-t border-b border-slate-200">
+                  <thead className="bg-slate-50 text-slate-600">
+                    <tr>
+                      <th className="text-left font-medium py-2.5 px-3">Produk &amp; SKU</th>
+                      <th className="text-right font-medium py-2.5 px-2">Qty</th>
+                      <th className="text-right font-medium py-2.5 px-2">Harga Satuan</th>
+                      <th className="text-right font-medium py-2.5 px-3">Subtotal</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {order.items.map((item, idx) => (
+                      <tr key={`${item.variantId}-${idx}`}>
+                        <td className="py-2.5 px-3">
+                          <div className="font-medium text-slate-900">{item.productName}</div>
+                          <div className="text-slate-500 font-mono">
+                            {item.sku} · {item.variantName}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-2 text-right font-mono tabular-nums text-slate-800">
+                          {item.qty}
+                        </td>
+                        <td className="py-2.5 px-2 text-right font-mono tabular-nums text-slate-700">
+                          {formatIDR(item.unitPrice)}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums font-medium text-slate-900">
+                          {formatIDR(item.lineSubtotal)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
 
               <div className="flex flex-col sm:flex-row justify-between gap-6">
                 <div className="text-xs text-slate-600 space-y-1.5 flex-1">
@@ -312,8 +320,8 @@ export function OrderReceiptModal({
                     <span className="font-mono tabular-nums">{formatIDR(order.itemsSubtotal)}</span>
                   </div>
                   {decCompare(order.discountTotal, '0.00') > 0 && (
-                    <div className="flex justify-between text-slate-600">
-                      <span>Diskon</span>
+                    <div className="flex justify-between text-emerald-700">
+                      <span>Diskon{order.voucherCode ? ` (${order.voucherCode})` : ''}</span>
                       <span className="font-mono tabular-nums">-{formatIDR(order.discountTotal)}</span>
                     </div>
                   )}
@@ -337,7 +345,7 @@ export function OrderReceiptModal({
                     <span>Sudah Dibayar</span>
                     <span className="font-mono tabular-nums">{formatIDR(order.paidAmount)}</span>
                   </div>
-                  {decCompare(order.remainingBalance, '0.00') > 0 && (
+                  {showRemainingBalance && (
                     <div className="flex justify-between text-amber-700 font-semibold">
                       <span>Sisa Tagihan</span>
                       <span className="font-mono tabular-nums">{formatIDR(order.remainingBalance)}</span>
@@ -393,7 +401,7 @@ Subtotal : ${formatIDR(order.itemsSubtotal)}${
 }
 TOTAL    : ${formatIDR(order.grandTotal)}
 Dibayar  : ${formatIDR(order.paidAmount)}${
-  decCompare(order.remainingBalance, '0.00') > 0
+  showRemainingBalance
     ? `\nSisa     : ${formatIDR(order.remainingBalance)}`
     : ''
 }

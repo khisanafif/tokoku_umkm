@@ -24,6 +24,7 @@ import {
   calculateGatewayFee,
   calculateOptionalTax,
   calculateUmkmShippingFee,
+  calculateVoucherDiscount,
   calculateWeightedAverageCost,
   canTransitionOrderStatus,
   createReversalJournal,
@@ -32,7 +33,9 @@ import {
   generateInventoryAdjustmentJournal,
   generatePaymentSettlementJournal,
   generatePreorderFulfillmentJournal,
+  generateShiftCashMovementJournal,
   isPaymentMethodEnabled,
+  normalizeWhatsappDigits,
   resolveEffectivePoPolicy,
   resolveUnitPrice,
 } from '@tokoku/shared/engine';
@@ -41,6 +44,7 @@ import type {
   AuditLogItem,
   BranchItem,
   BranchStockItem,
+  CustomerRecord,
   DeliveryMethod,
   JournalEntryItem,
   MessageTemplateItem,
@@ -48,14 +52,136 @@ import type {
   OrderLineItem,
   PaymentSplit,
   PoPaymentPolicy,
+  PosShiftCashMovement,
   PosShiftItem,
   ProductVariantItem,
   StockInquiryItem,
   StockMovementItem,
   StoreSettings,
+  VoucherDiscountType,
+  VoucherItem,
 } from '@tokoku/shared/types';
 import type { PersistedDatabaseState, PersistentStore } from '../persistentStore';
 import type { StaffSessionInfo } from '../staffAuth';
+
+let monotonicSeq = 0;
+function uniqueSuffix(): string {
+  monotonicSeq = (monotonicSeq + 1) % 10000;
+  const rand = Math.floor(100 + Math.random() * 899);
+  return `${Date.now().toString().slice(-6)}${String(monotonicSeq).padStart(2, '0')}${rand}`;
+}
+
+function isPreorderClosed(closesAt?: string, now: Date = new Date()): boolean {
+  if (!closesAt?.trim()) return false;
+  const trimmed = closesAt.trim();
+  const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (dateOnly) {
+    const endOfDay = new Date(
+      Number(dateOnly[1]),
+      Number(dateOnly[2]) - 1,
+      Number(dateOnly[3]),
+      23,
+      59,
+      59,
+      999
+    );
+    return !Number.isNaN(endOfDay.getTime()) && now.getTime() > endOfDay.getTime();
+  }
+  const parsed = Date.parse(trimmed);
+  return !Number.isNaN(parsed) && now.getTime() > parsed;
+}
+
+function isValidIsoOrDateString(val: string): boolean {
+  const trimmed = val.trim();
+  if (!trimmed) return true;
+  const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (dateOnly) {
+    const y = Number(dateOnly[1]);
+    const m = Number(dateOnly[2]);
+    const d = Number(dateOnly[3]);
+    const check = new Date(y, m - 1, d);
+    return check.getFullYear() === y && check.getMonth() === m - 1 && check.getDate() === d;
+  }
+  return !Number.isNaN(Date.parse(trimmed));
+}
+
+function recomputeShiftExpectedCash(shift: PosShiftItem): DecimalStr {
+  let expected = decAdd(shift.openingCash, shift.totalCashSales);
+  for (const mv of shift.cashMovements ?? []) {
+    if (mv.type === 'CASH_IN') {
+      expected = decAdd(expected, mv.amount);
+    } else {
+      expected = decSub(expected, mv.amount);
+    }
+  }
+  return expected;
+}
+
+function consumeStockCost(
+  branch: BranchItem,
+  stock: BranchStockItem,
+  qty: number
+): { totalCogs: DecimalStr; unitCogsAverage: DecimalStr; updatedBatches: BranchStockItem['fifoBatches'] } {
+  const fifo = calculateFifoCogs(stock.fifoBatches, qty, stock.weightedAvgCost);
+  if (branch.valuationMethod === ValuationMethod.WEIGHTED_AVERAGE) {
+    const unitCost = decCompare(stock.weightedAvgCost, '0.00') > 0 ? stock.weightedAvgCost : fifo.unitCogsAverage;
+    return {
+      totalCogs: decMulInt(unitCost, qty),
+      unitCogsAverage: unitCost,
+      updatedBatches: fifo.updatedBatches,
+    };
+  }
+  return fifo;
+}
+
+function findMatchingCustomer(
+  customers: CustomerRecord[],
+  whatsapp?: string,
+  email?: string
+): CustomerRecord | undefined {
+  const normWa = whatsapp ? normalizeWhatsappDigits(whatsapp) : '';
+  const normEmail = email?.trim().toLowerCase() || '';
+  return customers.find((c) => {
+    const cWa = normalizeWhatsappDigits(c.whatsapp || '');
+    if (normWa.length >= 6 && cWa === normWa) return true;
+    if (normEmail && c.email?.trim().toLowerCase() === normEmail) return true;
+    return false;
+  });
+}
+
+function upsertCustomerFromOrderDraft(
+  draft: PersistedDatabaseState,
+  order: OrderItemRecord
+): void {
+  const normWa = normalizeWhatsappDigits(order.customerWhatsapp || '');
+  const normEmail = order.customerEmail?.trim().toLowerCase() || '';
+  const cleanName = order.customerName.trim();
+  if (normWa.length < 6 && !normEmail) return;
+  if (!cleanName || cleanName.toLowerCase() === 'pelanggan walk-in') return;
+
+  const existing = findMatchingCustomer(draft.customers, order.customerWhatsapp, order.customerEmail);
+  if (existing) {
+    existing.name = cleanName;
+    if (normWa.length >= 6 && !existing.whatsapp) existing.whatsapp = normWa;
+    if (normEmail && !existing.email) existing.email = normEmail;
+    existing.orderCount += 1;
+    existing.totalSpent = decAdd(existing.totalSpent, order.grandTotal);
+    existing.lastOrderAt = order.createdAt;
+  } else {
+    draft.customers.unshift({
+      id: `cust-${uniqueSuffix()}`,
+      name: cleanName,
+      whatsapp: normWa || order.customerWhatsapp.trim(),
+      email: normEmail || undefined,
+      tier: PriceTierType.RETAIL,
+      notes: '',
+      orderCount: 1,
+      totalSpent: order.grandTotal,
+      lastOrderAt: order.createdAt,
+      createdAt: order.createdAt,
+    });
+  }
+}
 
 export interface CheckoutInput {
   idempotencyKey?: string;
@@ -71,6 +197,7 @@ export interface CheckoutInput {
   manualShippingCost?: DecimalStr;
   shippingNote?: string;
   discountTotal?: DecimalStr;
+  voucherCode?: string;
   paymentMethod: PaymentMethod;
   preorderPaymentOption?: PreOrderPaymentOption;
   markPaidImmediately?: boolean;
@@ -94,6 +221,7 @@ export interface PosTransactionInput {
   manualShippingCost?: DecimalStr;
   shippingNote?: string;
   discountTotal?: DecimalStr;
+  voucherCode?: string;
   items: Array<{
     variantId: string;
     qty: number;
@@ -142,10 +270,11 @@ function actorFromSession(session?: StaffSessionInfo): { name: string; role: Use
 }
 
 function assertBranchAccess(session: StaffSessionInfo, targetBranchId: string): void {
-  if (session.role === 'ADMIN' || !session.branchId || session.branchId === 'ALL') {
+  if (session.role === 'ADMIN' || session.branchId === 'ALL') {
     return;
   }
-  if (session.branchId !== targetBranchId) {
+  const assigned = (session.branchId || '').trim();
+  if (!assigned || assigned !== targetBranchId) {
     throw new Error(
       'Akses ditolak: akun Anda hanya diizinkan mengelola transaksi dan data pada cabang penugasan sendiri.'
     );
@@ -213,6 +342,8 @@ export class BusinessService {
         templates: [],
         inquiries: [],
         auditLogs: [],
+        vouchers: snap.vouchers.filter((v) => v.isActive),
+        customers: [],
       };
     }
 
@@ -241,6 +372,8 @@ export class BusinessService {
         templates: [],
         inquiries: [],
         auditLogs: [],
+        vouchers: snap.vouchers.filter((v) => v.isActive),
+        customers: snap.customers,
         syncedOfflineTxIds: snap.syncedOfflineTxIds,
       };
     }
@@ -270,6 +403,8 @@ export class BusinessService {
           ? snap.inquiries.filter((inq) => inq.branchId === branchScope)
           : snap.inquiries,
         auditLogs: [],
+        vouchers: [],
+        customers: [],
       };
     }
 
@@ -287,7 +422,13 @@ export class BusinessService {
       templates: snap.templates,
       inquiries: snap.inquiries,
       auditLogs: snap.auditLogs,
+      vouchers: snap.vouchers,
+      customers: snap.customers,
       syncedOfflineTxIds: snap.syncedOfflineTxIds,
+      storageStatus: {
+        driver: this.store.getStorageDriverName(),
+        durable: this.store.isDurable(),
+      },
     };
   }
 
@@ -439,6 +580,7 @@ export class BusinessService {
         bankAccountInfo: input.bankAccountInfo?.trim() ?? draft.storeSettings.bankAccountInfo ?? '',
         onlinePaymentVerification: 'MANUAL_PENDING',
         simpleMode: true,
+        demoCleared: true,
         updatedAt: new Date().toISOString(),
       };
       draft.branches = [primaryBranch];
@@ -449,6 +591,8 @@ export class BusinessService {
       draft.shifts = [];
       draft.journals = [];
       draft.inquiries = [];
+      draft.vouchers = [];
+      draft.customers = [];
       draft.syncedOfflineTxIds = [];
       draft.auditLogs = [];
 
@@ -489,8 +633,20 @@ export class BusinessService {
       }
 
       const nextIndex = draft.variants.length + 1;
-      const id = input.id?.trim() || `var-${Date.now()}`;
-      const productId = input.productId?.trim() || `prod-${nextIndex}`;
+      const id = input.id?.trim() || `var-${uniqueSuffix()}`;
+      const productId = input.productId?.trim() || `prod-${nextIndex}-${uniqueSuffix().slice(-4)}`;
+      const normalizedBasePrice = decAdd(input.basePrice, '0.00');
+      if (decCompare(normalizedBasePrice, '0.00') <= 0) {
+        throw new Error('Harga jual eceran harus lebih dari Rp 0.');
+      }
+      const normalizedMemberPrice =
+        input.memberPrice && decCompare(decAdd(input.memberPrice, '0.00'), '0.00') > 0
+          ? decAdd(input.memberPrice, '0.00')
+          : normalizedBasePrice;
+      const normalizedWholesalePrice =
+        input.wholesalePrice && decCompare(decAdd(input.wholesalePrice, '0.00'), '0.00') > 0
+          ? decAdd(input.wholesalePrice, '0.00')
+          : normalizedBasePrice;
       const internalBarcode =
         input.barcode?.trim() || generateInternalStoreBarcode(productId, normalizedSku);
       const factoryBarcode = input.factoryBarcode?.trim() || undefined;
@@ -534,9 +690,9 @@ export class BusinessService {
         category: input.category.trim() || 'Umum',
         variantName: input.variantName.trim() || 'Standar',
         accentHex: input.accentHex?.trim() || '#0F766E',
-        basePrice: decAdd(input.basePrice, '0.00'),
-        memberPrice: decAdd(input.memberPrice || input.basePrice, '0.00'),
-        wholesalePrice: decAdd(input.wholesalePrice || input.basePrice, '0.00'),
+        basePrice: normalizedBasePrice,
+        memberPrice: normalizedMemberPrice,
+        wholesalePrice: normalizedWholesalePrice,
         wholesaleMinQty: Math.max(1, Math.trunc(input.wholesaleMinQty || 5)),
         defaultCostPrice: decAdd(input.defaultCostPrice, '0.00'),
         weightGrams: Math.max(1, Math.trunc(input.weightGrams || 500)),
@@ -683,23 +839,59 @@ export class BusinessService {
         }
       }
 
+      const { initialStockByBranch: _ignoredInitStock, ...safePatch } = patch as Partial<ProductVariantItem> & {
+        initialStockByBranch?: unknown;
+      };
+      void _ignoredInitStock;
+      const nextBasePrice =
+        safePatch.basePrice !== undefined ? decAdd(safePatch.basePrice, '0.00') : existing.basePrice;
+      if (decCompare(nextBasePrice, '0.00') <= 0) {
+        throw new Error('Harga jual eceran harus lebih dari Rp 0.');
+      }
       const updated: ProductVariantItem = {
         ...existing,
-        ...patch,
+        ...safePatch,
         barcode: nextInternalBarcode,
         factoryBarcode: nextFactoryBarcode,
+        preorderBatchCode:
+          safePatch.preorderBatchCode !== undefined
+            ? safePatch.preorderBatchCode?.trim() || undefined
+            : existing.preorderBatchCode,
+        poPaymentPolicy:
+          safePatch.poPaymentPolicy !== undefined
+            ? (safePatch.poPaymentPolicy as string) === ''
+              ? undefined
+              : safePatch.poPaymentPolicy
+            : existing.poPaymentPolicy,
+        preorderClosesAt:
+          safePatch.preorderClosesAt !== undefined
+            ? safePatch.preorderClosesAt?.trim() || undefined
+            : existing.preorderClosesAt,
+        preorderEstShipDate:
+          safePatch.preorderEstShipDate !== undefined
+            ? safePatch.preorderEstShipDate?.trim() || undefined
+            : existing.preorderEstShipDate,
         id: existing.id,
-        sku: patch.sku ? patch.sku.trim().toUpperCase() : existing.sku,
-        productName: patch.productName ? patch.productName.trim() : existing.productName,
-        variantName: patch.variantName ? patch.variantName.trim() : existing.variantName,
-        category: patch.category ? patch.category.trim() : existing.category,
-        basePrice: patch.basePrice !== undefined ? decAdd(patch.basePrice, '0.00') : existing.basePrice,
-        memberPrice: patch.memberPrice !== undefined ? decAdd(patch.memberPrice, '0.00') : existing.memberPrice,
+        sku: safePatch.sku?.trim() ? safePatch.sku.trim().toUpperCase() : existing.sku,
+        productName: safePatch.productName?.trim() || existing.productName,
+        variantName: safePatch.variantName?.trim() || existing.variantName,
+        category: safePatch.category?.trim() || existing.category,
+        basePrice: nextBasePrice,
+        memberPrice:
+          safePatch.memberPrice !== undefined
+            ? decCompare(decAdd(safePatch.memberPrice, '0.00'), '0.00') > 0
+              ? decAdd(safePatch.memberPrice, '0.00')
+              : nextBasePrice
+            : existing.memberPrice,
         wholesalePrice:
-          patch.wholesalePrice !== undefined ? decAdd(patch.wholesalePrice, '0.00') : existing.wholesalePrice,
+          safePatch.wholesalePrice !== undefined
+            ? decCompare(decAdd(safePatch.wholesalePrice, '0.00'), '0.00') > 0
+              ? decAdd(safePatch.wholesalePrice, '0.00')
+              : nextBasePrice
+            : existing.wholesalePrice,
         defaultCostPrice:
-          patch.defaultCostPrice !== undefined
-            ? decAdd(patch.defaultCostPrice, '0.00')
+          safePatch.defaultCostPrice !== undefined
+            ? decAdd(safePatch.defaultCostPrice, '0.00')
             : existing.defaultCostPrice,
       };
       draft.variants[idx] = updated;
@@ -731,11 +923,14 @@ export class BusinessService {
       if (draft.branches.some((b) => b.code.toUpperCase() === code)) {
         throw new Error(`Kode cabang "${code}" sudah terdaftar.`);
       }
-      const newId = `br-${code.toLowerCase().replace(/[^a-z0-9]/g, '')}-${Date.now().toString().slice(-3)}`;
+      const newId = `br-${code.toLowerCase().replace(/[^a-z0-9]/g, '')}-${uniqueSuffix().slice(-6)}`;
       const branch: BranchItem = {
         ...input,
         id: newId,
         code,
+        whatsappOfficialNo: input.whatsappOfficialNo
+          ? normalizeWhatsappDigits(input.whatsappOfficialNo)
+          : '',
         googleSheetTabName:
           input.googleSheetTabName?.trim() || `Stok_Cabang_${code.replace(/[^A-Z0-9]/g, '')}`,
         valuationMethod: input.valuationMethod || ValuationMethod.FIFO,
@@ -780,7 +975,7 @@ export class BusinessService {
       const idx = draft.branches.findIndex((b) => b.id === branchId);
       if (idx === -1) throw new Error('Cabang tidak ditemukan.');
       const existing = draft.branches[idx];
-      const nextCode = patch.code ? patch.code.trim().toUpperCase() : existing.code;
+      const nextCode = patch.code?.trim() ? patch.code.trim().toUpperCase() : existing.code;
       if (
         nextCode !== existing.code &&
         draft.branches.some((b, i) => i !== idx && b.code.toUpperCase() === nextCode)
@@ -798,6 +993,10 @@ export class BusinessService {
         ...patch,
         id: existing.id,
         code: nextCode,
+        whatsappOfficialNo:
+          patch.whatsappOfficialNo !== undefined
+            ? normalizeWhatsappDigits(patch.whatsappOfficialNo)
+            : existing.whatsappOfficialNo,
       };
       draft.branches[idx] = updated;
       appendAuditDraft(
@@ -867,23 +1066,36 @@ export class BusinessService {
       let hasReady = false;
       let hasPreorder = false;
 
-      // 1. Validate every line item against persisted stock / PO quota first
+      // 1. Aggregate duplicate variantIds & validate every line item against persisted stock / PO quota first
+      const aggregatedQtyByVariant = new Map<string, number>();
       for (const reqItem of input.items) {
         if (!Number.isInteger(reqItem.qty) || reqItem.qty <= 0) {
           throw new Error('Jumlah item harus berupa bilangan bulat positif.');
         }
+        aggregatedQtyByVariant.set(
+          reqItem.variantId,
+          (aggregatedQtyByVariant.get(reqItem.variantId) ?? 0) + reqItem.qty
+        );
+      }
+
+      for (const [variantId, totalQty] of aggregatedQtyByVariant.entries()) {
         const variant = draft.variants.find(
-          (v) => v.id === reqItem.variantId && v.isActive !== false
+          (v) => v.id === variantId && v.isActive !== false
         );
         if (!variant) {
-          throw new Error(`Produk ${reqItem.variantId} tidak ditemukan atau tidak aktif.`);
+          throw new Error(`Produk ${variantId} tidak ditemukan atau tidak aktif.`);
         }
 
         if (variant.isPreorder) {
+          if (isPreorderClosed(variant.preorderClosesAt)) {
+            throw new Error(
+              `Batch Pre-Order ${variant.productName} sudah ditutup (${variant.preorderClosesAt}).`
+            );
+          }
           hasPreorder = true;
           const maxQuota = variant.preorderMaxQuota ?? 0;
           const reserved = variant.preorderReservedQty ?? 0;
-          if (maxQuota > 0 && reserved + reqItem.qty > maxQuota) {
+          if (maxQuota > 0 && reserved + totalQty > maxQuota) {
             throw new Error(
               `Kuota Pre-Order ${variant.productName} tersisa ${Math.max(0, maxQuota - reserved)} slot.`
             );
@@ -894,7 +1106,7 @@ export class BusinessService {
             (s) => s.branchId === branch.id && s.variantId === variant.id
           );
           const available = stock ? stock.physicalQty - stock.lockedQty : 0;
-          if (!stock || available < reqItem.qty) {
+          if (!stock || available < totalQty) {
             throw new Error(
               `Stok ${variant.productName} di ${branch.name} tidak mencukupi (tersedia ${available} pcs).`
             );
@@ -902,16 +1114,41 @@ export class BusinessService {
         }
       }
 
-      // 2. Compute line subtotals, deduct Ready-Stock FIFO & physicalQty per line, reserve PO quota per line
-      const orderCode = `ORD-${branch.code.replace(/[^A-Z0-9]/g, '').slice(0, 4)}-${Date.now().toString().slice(-6)}`;
+      // 2. Compute line subtotals, deduct Ready-Stock (FIFO or Weighted Average) & physicalQty per line, reserve PO quota per line
+      const orderCode = `ORD-${branch.code.replace(/[^A-Z0-9]/g, '').slice(0, 4)}-${uniqueSuffix()}`;
       const nowIso = new Date().toISOString();
+      const matchedCustomer = findMatchingCustomer(
+        draft.customers,
+        input.customerWhatsapp,
+        input.customerEmail
+      );
 
       for (const reqItem of input.items) {
         const variant = draft.variants.find((v) => v.id === reqItem.variantId)!;
+        const aggQty = aggregatedQtyByVariant.get(variant.id) ?? reqItem.qty;
+        let effectiveTier = reqItem.tierType;
+        if (!staffSession) {
+          if (matchedCustomer && matchedCustomer.tier !== PriceTierType.RETAIL) {
+            effectiveTier = matchedCustomer.tier;
+          } else if (effectiveTier === PriceTierType.MEMBER) {
+            effectiveTier = PriceTierType.RETAIL;
+          } else if (
+            effectiveTier === PriceTierType.WHOLESALE &&
+            aggQty < variant.wholesaleMinQty
+          ) {
+            effectiveTier = PriceTierType.RETAIL;
+          }
+        } else if (
+          effectiveTier === PriceTierType.RETAIL &&
+          matchedCustomer &&
+          matchedCustomer.tier !== PriceTierType.RETAIL
+        ) {
+          effectiveTier = matchedCustomer.tier;
+        }
         const unitPrice = resolveUnitPrice(
           variant,
-          reqItem.qty,
-          reqItem.tierType,
+          aggQty,
+          effectiveTier,
           draft.storeSettings.enabledPriceTiers
         );
         const lineSubtotal = decMulInt(unitPrice, reqItem.qty);
@@ -936,10 +1173,10 @@ export class BusinessService {
           const stock = draft.stocks.find(
             (s) => s.branchId === branch.id && s.variantId === variant.id
           )!;
-          const fifo = calculateFifoCogs(stock.fifoBatches, reqItem.qty, stock.weightedAvgCost);
+          const valuation = consumeStockCost(branch, stock, reqItem.qty);
           stock.physicalQty = Math.max(0, stock.physicalQty - reqItem.qty);
           stock.soldQtyCumulative += reqItem.qty;
-          stock.fifoBatches = fifo.updatedBatches;
+          stock.fifoBatches = valuation.updatedBatches;
           stock.version += 1;
           stock.lastSyncedAt = nowIso;
 
@@ -953,20 +1190,20 @@ export class BusinessService {
             qty: reqItem.qty,
             unitPrice,
             lineSubtotal,
-            unitCogs: fifo.unitCogsAverage,
-            lineCogs: fifo.totalCogs,
+            unitCogs: valuation.unitCogsAverage,
+            lineCogs: valuation.totalCogs,
             weightGramsTotal: variant.weightGrams * reqItem.qty,
           });
 
           const mv: StockMovementItem = {
-            id: `sm-${Date.now()}-${variant.sku}-${Math.floor(Math.random() * 999)}`,
+            id: `sm-${uniqueSuffix()}-${variant.sku}`,
             branchId: branch.id,
             sku: variant.sku,
             productName: variant.productName,
             movementType: 'SALE_OUT_ONLINE',
             qtyDelta: -reqItem.qty,
             qtyAfter: stock.physicalQty,
-            unitCost: fifo.unitCogsAverage,
+            unitCost: valuation.unitCogsAverage,
             notes: `Transaksi ${orderCode}`,
             createdAt: nowIso,
           };
@@ -976,11 +1213,38 @@ export class BusinessService {
 
       const itemsSubtotal = decSum(lineItems.map((l) => l.lineSubtotal));
       const totalCogs = decSum(lineItems.map((l) => l.lineCogs));
-      const discountTotal: DecimalStr =
+
+      const manualDiscount: DecimalStr =
         staffSession && input.discountTotal ? decAdd(input.discountTotal, '0.00') : '0.00';
-      if (decCompare(discountTotal, '0.00') < 0 || decCompare(discountTotal, itemsSubtotal) > 0) {
+      if (decCompare(manualDiscount, '0.00') < 0 || decCompare(manualDiscount, itemsSubtotal) > 0) {
         throw new Error('Nominal diskon tidak valid.');
       }
+
+      // Apply optional Voucher Code (validated server-side) + optional staff manual discount
+      let appliedVoucherCode: string | undefined;
+      let voucherDiscount: DecimalStr = '0.00';
+      if (input.voucherCode?.trim()) {
+        const normCode = input.voucherCode.trim().toUpperCase();
+        const voucher = draft.vouchers.find((v) => v.code.toUpperCase() === normCode);
+        if (!voucher) {
+          throw new Error(`Kode voucher "${normCode}" tidak ditemukan.`);
+        }
+        const vRes = calculateVoucherDiscount(voucher, itemsSubtotal);
+        if (!vRes.valid) {
+          throw new Error(vRes.error || 'Voucher tidak dapat digunakan.');
+        }
+        const remainingForVoucher = decSub(itemsSubtotal, manualDiscount);
+        if (decCompare(remainingForVoucher, '0.00') > 0) {
+          voucherDiscount =
+            decCompare(vRes.discountAmount, remainingForVoucher) > 0
+              ? remainingForVoucher
+              : vRes.discountAmount;
+          appliedVoucherCode = voucher.code;
+          voucher.usedCount += 1;
+        }
+      }
+
+      const discountTotal: DecimalStr = decAdd(manualDiscount, voucherDiscount);
 
       const shipping = calculateUmkmShippingFee(
         input.deliveryMethod,
@@ -1012,9 +1276,26 @@ export class BusinessService {
         ? input.preorderPaymentOption ?? PreOrderPaymentOption.FULL_PAYMENT
         : undefined;
 
-      if (isPurePreOrder) {
-        const firstPoVariant = draft.variants.find((v) => v.id === lineItems[0].variantId);
-        const { policy, dpPercent } = resolveEffectivePoPolicy(firstPoVariant, draft.storeSettings);
+      if (decCompare(grandTotal, '0.00') === 0) {
+        // 100%-discounted free order is settled immediately (never trapped in PENDING)
+        paidAmount = '0.00';
+        remainingBalance = '0.00';
+        status = OrderStatus.PAID;
+      } else if (isPurePreOrder) {
+        // Resolve strictest PO policy across all PO items in cart (FULL_ONLY > DP_ONLY > DP_OR_FULL)
+        const poPolicies = lineItems.map((li) => {
+          const v = draft.variants.find((item) => item.id === li.variantId);
+          return resolveEffectivePoPolicy(v, draft.storeSettings);
+        });
+        const policy: PoPaymentPolicy = poPolicies.some((p) => p.policy === 'FULL_ONLY')
+          ? 'FULL_ONLY'
+          : poPolicies.some((p) => p.policy === 'DP_ONLY')
+            ? 'DP_ONLY'
+            : 'DP_OR_FULL';
+        const dpPercent = poPolicies.reduce<DecimalStr>(
+          (max, cur) => (decCompare(cur.dpPercent, max) > 0 ? cur.dpPercent : max),
+          poPolicies[0]?.dpPercent ?? draft.storeSettings.poDpPercent
+        );
 
         if (policy === 'FULL_ONLY' && effectivePoOption === PreOrderPaymentOption.DOWN_PAYMENT) {
           throw new Error('Produk Pre-Order ini hanya menerima pembayaran lunas 100% (opsi DP dinonaktifkan).');
@@ -1072,7 +1353,7 @@ export class BusinessService {
           : [];
 
       const order: OrderItemRecord = {
-        id: `ord-${Date.now()}-${Math.floor(Math.random() * 999)}`,
+        id: `ord-${uniqueSuffix()}`,
         orderCode,
         idempotencyKey: input.idempotencyKey,
         branchId: branch.id,
@@ -1095,6 +1376,7 @@ export class BusinessService {
         courierName: shipping.courierLabel,
         itemsSubtotal,
         discountTotal,
+        voucherCode: appliedVoucherCode,
         taxTotal,
         shippingCost: shipping.cost,
         gatewayAdminFee: gatewayFee,
@@ -1108,6 +1390,7 @@ export class BusinessService {
       };
 
       draft.orders.unshift(order);
+      upsertCustomerFromOrderDraft(draft, order);
 
       const journal = generateDoubleEntryJournalForOrder(
         order,
@@ -1171,23 +1454,54 @@ export class BusinessService {
         throw new Error('Keranjang kasir kosong.');
       }
 
-      const branch = draft.branches.find((b) => b.id === input.branchId);
-      if (!branch) throw new Error('Cabang kasir tidak valid.');
+      const branch = draft.branches.find((b) => b.id === input.branchId && b.isActive);
+      if (!branch) throw new Error('Cabang kasir tidak valid atau nonaktif.');
       assertBranchAccess(session, branch.id);
 
-      // 1. Validate branch stock for all Ready-Stock lines
+      // 1. Aggregate duplicate variantIds & validate branch stock / active status / PO quota
+      const aggregatedPosQty = new Map<string, number>();
       for (const reqItem of input.items) {
         if (!Number.isInteger(reqItem.qty) || reqItem.qty <= 0) {
           throw new Error('Jumlah barang kasir harus bilangan bulat positif.');
         }
-        const variant = draft.variants.find((v) => v.id === reqItem.variantId);
-        if (!variant) throw new Error(`Produk ${reqItem.variantId} tidak ditemukan.`);
-        if (!variant.isPreorder) {
+        aggregatedPosQty.set(
+          reqItem.variantId,
+          (aggregatedPosQty.get(reqItem.variantId) ?? 0) + reqItem.qty
+        );
+      }
+
+      const nowIso = input.createdAt || new Date().toISOString();
+      const posReferenceDate = !Number.isNaN(Date.parse(nowIso)) ? new Date(nowIso) : new Date();
+      let hasPosReady = false;
+      let hasPosPreorder = false;
+      for (const [variantId, totalQty] of aggregatedPosQty.entries()) {
+        const variant = draft.variants.find(
+          (v) => v.id === variantId && v.isActive !== false
+        );
+        if (!variant) {
+          throw new Error(`Produk ${variantId} tidak ditemukan atau tidak aktif.`);
+        }
+        if (variant.isPreorder) {
+          if (isPreorderClosed(variant.preorderClosesAt, posReferenceDate)) {
+            throw new Error(
+              `Batch Pre-Order ${variant.productName} sudah ditutup (${variant.preorderClosesAt}).`
+            );
+          }
+          hasPosPreorder = true;
+          const maxQuota = variant.preorderMaxQuota ?? 0;
+          const reserved = variant.preorderReservedQty ?? 0;
+          if (maxQuota > 0 && reserved + totalQty > maxQuota) {
+            throw new Error(
+              `Kuota Pre-Order ${variant.productName} tersisa ${Math.max(0, maxQuota - reserved)} slot.`
+            );
+          }
+        } else {
+          hasPosReady = true;
           const stock = draft.stocks.find(
             (s) => s.branchId === branch.id && s.variantId === variant.id
           );
           const available = stock ? stock.physicalQty - stock.lockedQty : 0;
-          if (!stock || available < reqItem.qty) {
+          if (!stock || available < totalQty) {
             throw new Error(
               `Stok ${variant.productName} di ${branch.name} tidak mencukupi (tersedia ${available}).`
             );
@@ -1195,16 +1509,24 @@ export class BusinessService {
         }
       }
 
-      const nowIso = input.createdAt || new Date().toISOString();
-      const orderCode = `POS-${branch.code.replace(/[^A-Z0-9]/g, '').slice(0, 4)}-${Date.now().toString().slice(-6)}`;
+      const orderCode = `POS-${branch.code.replace(/[^A-Z0-9]/g, '').slice(0, 4)}-${uniqueSuffix()}`;
       const lineItems: OrderLineItem[] = [];
+      const matchedPosCustomer = findMatchingCustomer(draft.customers, input.customerWhatsapp);
 
       for (const reqItem of input.items) {
         const variant = draft.variants.find((v) => v.id === reqItem.variantId)!;
+        const aggQty = aggregatedPosQty.get(variant.id) ?? reqItem.qty;
+        const requestedTier = reqItem.tierType ?? PriceTierType.RETAIL;
+        const effectivePosTier =
+          requestedTier === PriceTierType.RETAIL &&
+          matchedPosCustomer &&
+          matchedPosCustomer.tier !== PriceTierType.RETAIL
+            ? matchedPosCustomer.tier
+            : requestedTier;
         const unitPrice = resolveUnitPrice(
           variant,
-          reqItem.qty,
-          reqItem.tierType ?? PriceTierType.RETAIL,
+          aggQty,
+          effectivePosTier,
           draft.storeSettings.enabledPriceTiers
         );
         const lineSubtotal = decMulInt(unitPrice, reqItem.qty);
@@ -1229,10 +1551,10 @@ export class BusinessService {
           const stock = draft.stocks.find(
             (s) => s.branchId === branch.id && s.variantId === variant.id
           )!;
-          const fifo = calculateFifoCogs(stock.fifoBatches, reqItem.qty, stock.weightedAvgCost);
+          const valuation = consumeStockCost(branch, stock, reqItem.qty);
           stock.physicalQty = Math.max(0, stock.physicalQty - reqItem.qty);
           stock.soldQtyCumulative += reqItem.qty;
-          stock.fifoBatches = fifo.updatedBatches;
+          stock.fifoBatches = valuation.updatedBatches;
           stock.version += 1;
           stock.lastSyncedAt = nowIso;
 
@@ -1246,20 +1568,20 @@ export class BusinessService {
             qty: reqItem.qty,
             unitPrice,
             lineSubtotal,
-            unitCogs: fifo.unitCogsAverage,
-            lineCogs: fifo.totalCogs,
+            unitCogs: valuation.unitCogsAverage,
+            lineCogs: valuation.totalCogs,
             weightGramsTotal: variant.weightGrams * reqItem.qty,
           });
 
           draft.movements.unshift({
-            id: `sm-pos-${Date.now()}-${variant.sku}-${Math.floor(Math.random() * 999)}`,
+            id: `sm-pos-${uniqueSuffix()}-${variant.sku}`,
             branchId: branch.id,
             sku: variant.sku,
             productName: variant.productName,
             movementType: 'SALE_OUT_POS',
             qtyDelta: -reqItem.qty,
             qtyAfter: stock.physicalQty,
-            unitCost: fifo.unitCogsAverage,
+            unitCost: valuation.unitCogsAverage,
             notes: `POS ${orderCode}`,
             createdAt: nowIso,
           });
@@ -1267,10 +1589,39 @@ export class BusinessService {
       }
 
       const itemsSubtotal = decSum(lineItems.map((l) => l.lineSubtotal));
-      const discountTotal = input.discountTotal ? decAdd(input.discountTotal, '0.00') : '0.00';
-      if (decCompare(discountTotal, '0.00') < 0 || decCompare(discountTotal, itemsSubtotal) > 0) {
+      const manualPosDiscount = input.discountTotal ? decAdd(input.discountTotal, '0.00') : '0.00';
+      if (decCompare(manualPosDiscount, '0.00') < 0 || decCompare(manualPosDiscount, itemsSubtotal) > 0) {
         throw new Error('Diskon tidak valid.');
       }
+
+      let appliedPosVoucherCode: string | undefined;
+      let posVoucherDiscount: DecimalStr = '0.00';
+      if (input.voucherCode?.trim()) {
+        const normCode = input.voucherCode.trim().toUpperCase();
+        const voucher = draft.vouchers.find((v) => v.code.toUpperCase() === normCode);
+        if (!voucher) {
+          throw new Error(`Kode voucher "${normCode}" tidak ditemukan.`);
+        }
+        const txDate = new Date(nowIso);
+        const vRes = calculateVoucherDiscount(
+          voucher,
+          itemsSubtotal,
+          Number.isNaN(txDate.getTime()) ? new Date() : txDate
+        );
+        if (!vRes.valid) {
+          throw new Error(vRes.error || 'Voucher tidak dapat digunakan.');
+        }
+        const remainingForVoucher = decSub(itemsSubtotal, manualPosDiscount);
+        if (decCompare(remainingForVoucher, '0.00') > 0) {
+          posVoucherDiscount =
+            decCompare(vRes.discountAmount, remainingForVoucher) > 0
+              ? remainingForVoucher
+              : vRes.discountAmount;
+          appliedPosVoucherCode = voucher.code;
+          voucher.usedCount += 1;
+        }
+      }
+      const discountTotal = decAdd(manualPosDiscount, posVoucherDiscount);
 
       const deliveryMethod: DeliveryMethod = input.deliveryMethod ?? 'PICKUP';
       const shipping = calculateUmkmShippingFee(
@@ -1287,46 +1638,68 @@ export class BusinessService {
       const grandTotal = decSum([taxableBase, taxTotal, shipping.cost]);
       const totalCogs = decSum(lineItems.map((l) => l.lineCogs));
 
-      const splits: PaymentSplit[] = (input.payments ?? [])
-        .filter((p) => decCompare(p.amount, '0.00') > 0)
-        .map((p, idx) => {
-          if (!isPaymentMethodEnabled(p.method, draft.storeSettings)) {
-            throw new Error(`Metode pembayaran ${p.method} sedang dinonaktifkan oleh toko.`);
-          }
-          const normalizedAmt = decAdd(p.amount, '0.00');
-          return {
-            method: p.method,
-            amount: normalizedAmt,
-            gatewayFee: calculateGatewayFee(p.method, normalizedAmt),
-            idempotencyKey: p.idempotencyKey || `pos-${orderCode}-${idx}`,
-          };
-        });
+      const isZeroTotal = decCompare(grandTotal, '0.00') === 0;
+      const splits: PaymentSplit[] = isZeroTotal
+        ? []
+        : (input.payments ?? [])
+            .filter((p) => decCompare(p.amount, '0.00') > 0)
+            .map((p, idx) => {
+              if (!isPaymentMethodEnabled(p.method, draft.storeSettings)) {
+                throw new Error(`Metode pembayaran ${p.method} sedang dinonaktifkan oleh toko.`);
+              }
+              const normalizedAmt = decAdd(p.amount, '0.00');
+              return {
+                method: p.method,
+                amount: normalizedAmt,
+                gatewayFee: calculateGatewayFee(p.method, normalizedAmt),
+                idempotencyKey: p.idempotencyKey || `pos-${orderCode}-${idx}`,
+              };
+            });
+
+      const nonCashTotalSubmitted = decSum(
+        splits.filter((p) => p.method !== PaymentMethod.CASH).map((p) => p.amount)
+      );
+      if (!isZeroTotal && decCompare(nonCashTotalSubmitted, grandTotal) > 0) {
+        throw new Error('Nominal pembayaran non-tunai tidak boleh melebihi total tagihan.');
+      }
 
       const rawPaidSum = decSum(splits.map((p) => p.amount));
-      const isCod = deliveryMethod === 'COD' && decCompare(rawPaidSum, '0.00') === 0;
+      const isCod = !isZeroTotal && deliveryMethod === 'COD' && decCompare(rawPaidSum, '0.00') === 0;
       if (isCod && !isPaymentMethodEnabled(PaymentMethod.COD, draft.storeSettings)) {
         throw new Error('Metode pembayaran COD sedang dinonaktifkan oleh toko.');
       }
 
-      if (!isCod && decCompare(rawPaidSum, grandTotal) < 0) {
+      if (!isZeroTotal && !isCod && decCompare(rawPaidSum, grandTotal) < 0) {
         throw new Error(
           `Pembayaran kurang (${rawPaidSum}) dari total tagihan (${grandTotal}).`
         );
       }
 
       // If cash overpaid (kembalian), cap accounting paidAmount to grandTotal
-      const paidAmount: DecimalStr = isCod ? '0.00' : grandTotal;
+      const paidAmount: DecimalStr = isCod || isZeroTotal ? '0.00' : grandTotal;
       const remainingBalance: DecimalStr = isCod ? grandTotal : '0.00';
-      const gatewayAdminFee = decSum(splits.map((p) => p.gatewayFee));
+      const gatewayAdminFee = isZeroTotal ? '0.00' : decSum(splits.map((p) => p.gatewayFee));
+
+      const isPurePosPreorder = hasPosPreorder && !hasPosReady;
+      const matchedShift = input.posShiftId
+        ? draft.shifts.find(
+            (s) => s.id === input.posShiftId && s.branchId === branch.id && s.status === 'OPEN'
+          )
+        : undefined;
 
       const order: OrderItemRecord = {
-        id: `ord-pos-${Date.now()}-${Math.floor(Math.random() * 999)}`,
+        id: `ord-pos-${uniqueSuffix()}`,
         orderCode,
         branchId: branch.id,
         branchName: branch.name,
         channel: SalesChannel.POS,
-        orderType: OrderType.READY_STOCK,
-        status: isCod ? OrderStatus.PENDING : OrderStatus.COMPLETED,
+        orderType: isPurePosPreorder ? OrderType.PRE_ORDER : OrderType.READY_STOCK,
+        status: isCod
+          ? OrderStatus.PENDING
+          : hasPosPreorder
+            ? OrderStatus.PAID
+            : OrderStatus.COMPLETED,
+        preorderPaymentOption: isPurePosPreorder ? PreOrderPaymentOption.FULL_PAYMENT : undefined,
         customerName: input.customerName?.trim() || 'Pelanggan Walk-In',
         customerWhatsapp: input.customerWhatsapp?.trim() || '-',
         shippingAddress:
@@ -1340,6 +1713,7 @@ export class BusinessService {
         courierName: shipping.courierLabel,
         itemsSubtotal,
         discountTotal,
+        voucherCode: appliedPosVoucherCode,
         taxTotal,
         shippingCost: shipping.cost,
         gatewayAdminFee,
@@ -1351,10 +1725,12 @@ export class BusinessService {
         payments: splits,
         offlineClientTxId: input.offlineClientTxId,
         offlineQueued: Boolean(input.offlineClientTxId),
+        posShiftId: matchedShift?.id,
         createdAt: nowIso,
       };
 
       draft.orders.unshift(order);
+      upsertCustomerFromOrderDraft(draft, order);
       if (input.offlineClientTxId) {
         draft.syncedOfflineTxIds.push(input.offlineClientTxId);
       }
@@ -1368,24 +1744,19 @@ export class BusinessService {
       draft.journals.unshift(journal);
 
       // Update active POS shift totals (strictly scoped to the same branchId!)
-      if (input.posShiftId) {
-        const shift = draft.shifts.find(
-          (s) => s.id === input.posShiftId && s.branchId === branch.id && s.status === 'OPEN'
-        );
-        if (shift) {
-          const nonCashPaid = decSum(
-            splits.filter((p) => p.method !== PaymentMethod.CASH).map((p) => p.amount)
-          );
-          const cashPaid = isCod
+      if (matchedShift) {
+        const cappedNonCash =
+          decCompare(nonCashTotalSubmitted, paidAmount) > 0 ? paidAmount : nonCashTotalSubmitted;
+        const cashPaid =
+          isCod || isZeroTotal
             ? '0.00'
-            : decCompare(decSub(grandTotal, nonCashPaid), '0.00') > 0
-              ? decSub(grandTotal, nonCashPaid)
+            : decCompare(decSub(paidAmount, cappedNonCash), '0.00') > 0
+              ? decSub(paidAmount, cappedNonCash)
               : '0.00';
-          shift.totalCashSales = decAdd(shift.totalCashSales, cashPaid);
-          shift.totalNonCashSales = decAdd(shift.totalNonCashSales, nonCashPaid);
-          shift.expectedCash = decAdd(shift.openingCash, shift.totalCashSales);
-          shift.transactionCount += 1;
-        }
+        matchedShift.totalCashSales = decAdd(matchedShift.totalCashSales, cashPaid);
+        matchedShift.totalNonCashSales = decAdd(matchedShift.totalNonCashSales, cappedNonCash);
+        matchedShift.expectedCash = recomputeShiftExpectedCash(matchedShift);
+        matchedShift.transactionCount += 1;
       }
 
       appendAuditDraft(
@@ -1447,15 +1818,15 @@ export class BusinessService {
     session: StaffSessionInfo
   ): PosShiftItem {
     return this.store.transaction((draft) => {
-      const branch = draft.branches.find((b) => b.id === input.branchId);
-      if (!branch) throw new Error('Cabang shift tidak ditemukan.');
+      const branch = draft.branches.find((b) => b.id === input.branchId && b.isActive);
+      if (!branch) throw new Error('Cabang shift tidak ditemukan atau sedang nonaktif.');
       assertBranchAccess(session, branch.id);
       const normalizedCash = decAdd(input.openingCash, '0.00');
       if (decCompare(normalizedCash, '0.00') < 0) {
         throw new Error('Modal awal kas tidak boleh negatif.');
       }
       const shift: PosShiftItem = {
-        id: `shf-${Date.now()}`,
+        id: `shf-${uniqueSuffix()}`,
         shiftCode: `SHF-${branch.code.slice(0, 3)}-${String(Math.floor(100 + Math.random() * 899))}`,
         branchId: branch.id,
         cashierName: input.cashierName.trim() || session.fullName,
@@ -1465,6 +1836,7 @@ export class BusinessService {
         totalNonCashSales: '0.00',
         expectedCash: normalizedCash,
         transactionCount: 0,
+        cashMovements: [],
         openedAt: new Date().toISOString(),
       };
       draft.shifts.unshift(shift);
@@ -1478,6 +1850,76 @@ export class BusinessService {
         `Shift ${shift.shiftCode} dibuka oleh ${shift.cashierName} dengan modal awal Rp ${shift.openingCash}.`
       );
       return shift;
+    });
+  }
+
+  /**
+   * Records petty cash in/out or mid-shift bank drop inside an OPEN POS shift,
+   * recalculates expectedCash, and posts a balanced Double-Entry GL journal.
+   */
+  recordShiftCashMovement(
+    shiftId: string,
+    input: {
+      type: 'CASH_IN' | 'CASH_OUT' | 'BANK_DROP';
+      amount: DecimalStr;
+      category: string;
+      notes: string;
+    },
+    session: StaffSessionInfo
+  ): { shift: PosShiftItem; movement: PosShiftCashMovement; journal: JournalEntryItem } {
+    return this.store.transaction((draft) => {
+      const shift = draft.shifts.find((s) => s.id === shiftId);
+      if (!shift) throw new Error('Shift kasir tidak ditemukan.');
+      assertBranchAccess(session, shift.branchId);
+      if (shift.status !== 'OPEN') {
+        throw new Error('Mutasi kas hanya bisa dicatat pada shift yang masih BUKA.');
+      }
+      const amount = decAdd(input.amount, '0.00');
+      if (decCompare(amount, '0.00') <= 0) {
+        throw new Error('Nominal mutasi kas harus lebih dari Rp 0.');
+      }
+      if (input.type !== 'CASH_IN' && decCompare(amount, shift.expectedCash) > 0) {
+        throw new Error(
+          `Kas laci tidak mencukupi (kas di sistem saat ini Rp ${shift.expectedCash}).`
+        );
+      }
+
+      const branch = draft.branches.find((b) => b.id === shift.branchId);
+      const movement: PosShiftCashMovement = {
+        id: `cmv-${uniqueSuffix()}`,
+        type: input.type,
+        amount,
+        category: input.category.trim().slice(0, 48) || (input.type === 'BANK_DROP' ? 'Setoran Kas' : 'Operasional Kasir'),
+        notes: input.notes.trim().slice(0, 180) || '-',
+        recordedBy: session.fullName,
+        createdAt: new Date().toISOString(),
+      };
+      if (!Array.isArray(shift.cashMovements)) {
+        shift.cashMovements = [];
+      }
+      shift.cashMovements.unshift(movement);
+      shift.expectedCash = recomputeShiftExpectedCash(shift);
+
+      const journal = generateShiftCashMovementJournal({
+        branchId: shift.branchId,
+        branchName: branch?.name ?? shift.branchId,
+        shiftCode: shift.shiftCode,
+        movement,
+        journalSequence: draft.journals.length + 1,
+      });
+      draft.journals.unshift(journal);
+
+      appendAuditDraft(
+        draft,
+        actorFromSession(session),
+        shift.branchId,
+        `POS_SHIFT_${input.type}`,
+        'PosShift',
+        shift.shiftCode,
+        `${input.type === 'CASH_IN' ? 'Kas masuk' : input.type === 'BANK_DROP' ? 'Setor kas' : 'Kas keluar'} shift ${shift.shiftCode} Rp ${amount} (${movement.category}): ${movement.notes}`
+      );
+
+      return { shift, movement, journal };
     });
   }
 
@@ -1581,7 +2023,7 @@ export class BusinessService {
   ): {
     stock: BranchStockItem;
     movement: StockMovementItem;
-    journal: JournalEntryItem;
+    journal?: JournalEntryItem;
   } {
     return this.store.transaction((draft) => {
       if (!Number.isInteger(input.qtyDelta) || input.qtyDelta === 0) {
@@ -1611,14 +2053,22 @@ export class BusinessService {
         draft.stocks.push(stock);
       }
 
-      const cost = decAdd(input.unitCost || stock.weightedAvgCost || variant.defaultCostPrice, '0.00');
+      const hasExplicitUnitCost =
+        Boolean(input.unitCost) && decCompare(decAdd(input.unitCost!, '0.00'), '0.00') > 0;
+      const fallbackCost =
+        decCompare(decAdd(stock.weightedAvgCost || '0.00', '0.00'), '0.00') > 0
+          ? decAdd(stock.weightedAvgCost, '0.00')
+          : decAdd(variant.defaultCostPrice || '0.00', '0.00');
+      const cost = hasExplicitUnitCost ? decAdd(input.unitCost!, '0.00') : fallbackCost;
       const nextQty = stock.physicalQty + input.qtyDelta;
-      if (nextQty < 0) {
+      if (nextQty < stock.lockedQty) {
+        const maxReducible = Math.max(0, stock.physicalQty - stock.lockedQty);
         throw new Error(
-          `Stok fisik tidak mencukupi untuk dikurangi ${Math.abs(input.qtyDelta)} pcs (tersedia ${stock.physicalQty}).`
+          `Stok tersedia tidak mencukupi untuk dikurangi ${Math.abs(input.qtyDelta)} pcs (tersedia ${maxReducible} pcs, terkunci ${stock.lockedQty} pcs).`
         );
       }
 
+      let effectiveUnitCost = cost;
       if (input.qtyDelta > 0) {
         stock.weightedAvgCost = calculateWeightedAverageCost(
           stock.physicalQty,
@@ -1627,15 +2077,20 @@ export class BusinessService {
           cost
         );
         stock.fifoBatches.push({
-          id: `fb-${Date.now()}-${Math.floor(Math.random() * 999)}`,
-          batchRef: `ADJ-${Date.now().toString().slice(-4)}`,
+          id: `fb-${uniqueSuffix()}`,
+          batchRef: `ADJ-${uniqueSuffix().slice(-6)}`,
           remainingQty: input.qtyDelta,
           unitCost: cost,
           receivedAt: new Date().toISOString().slice(0, 10),
         });
       } else {
-        const fifo = calculateFifoCogs(stock.fifoBatches, Math.abs(input.qtyDelta), cost);
-        stock.fifoBatches = fifo.updatedBatches;
+        const valuation = consumeStockCost(branch, stock, Math.abs(input.qtyDelta));
+        stock.fifoBatches = valuation.updatedBatches;
+        effectiveUnitCost = hasExplicitUnitCost
+          ? cost
+          : decCompare(valuation.unitCogsAverage, '0.00') > 0
+            ? valuation.unitCogsAverage
+            : cost;
       }
 
       // Exact qtyAfter from mutated stock (fixes stale-state bug)
@@ -1644,30 +2099,33 @@ export class BusinessService {
       stock.lastSyncedAt = new Date().toISOString();
 
       const movement: StockMovementItem = {
-        id: `sm-adj-${Date.now()}-${Math.floor(Math.random() * 999)}`,
+        id: `sm-adj-${uniqueSuffix()}`,
         branchId: branch.id,
         sku: variant.sku,
         productName: variant.productName,
         movementType: input.qtyDelta > 0 ? 'ADJUSTMENT_IN' : 'ADJUSTMENT_OUT',
         qtyDelta: input.qtyDelta,
         qtyAfter: stock.physicalQty,
-        unitCost: cost,
+        unitCost: effectiveUnitCost,
         notes: input.notes.trim() || 'Penyesuaian stok cabang',
         createdAt: new Date().toISOString(),
       };
       draft.movements.unshift(movement);
 
-      const journal = generateInventoryAdjustmentJournal({
-        branchId: branch.id,
-        branchName: branch.name,
-        sku: variant.sku,
-        productName: variant.productName,
-        qtyDelta: input.qtyDelta,
-        unitCost: cost,
-        notes: movement.notes,
-        journalSequence: draft.journals.length + 1,
-      });
-      draft.journals.unshift(journal);
+      let journal: JournalEntryItem | undefined;
+      if (decCompare(effectiveUnitCost, '0.00') > 0) {
+        journal = generateInventoryAdjustmentJournal({
+          branchId: branch.id,
+          branchName: branch.name,
+          sku: variant.sku,
+          productName: variant.productName,
+          qtyDelta: input.qtyDelta,
+          unitCost: effectiveUnitCost,
+          notes: movement.notes,
+          journalSequence: draft.journals.length + 1,
+        });
+        draft.journals.unshift(journal);
+      }
 
       appendAuditDraft(
         draft,
@@ -1709,6 +2167,9 @@ export class BusinessService {
       if (!fromBranch || !toBranch || !variant) {
         throw new Error('Cabang atau produk mutasi tidak ditemukan.');
       }
+      if (!fromBranch.isActive || !toBranch.isActive) {
+        throw new Error('Cabang asal dan tujuan harus dalam status aktif untuk mutasi stok.');
+      }
 
       const sourceStock = draft.stocks.find(
         (s) => s.branchId === fromBranch.id && s.variantId === variant.id
@@ -1739,15 +2200,12 @@ export class BusinessService {
         draft.stocks.push(targetStock);
       }
 
-      const fifo = calculateFifoCogs(
-        sourceStock.fifoBatches,
-        input.qty,
-        sourceStock.weightedAvgCost
-      );
-      const transferUnitCost = fifo.unitCogsAverage;
+      const valuation = consumeStockCost(fromBranch, sourceStock, input.qty);
+      const transferUnitCost = valuation.unitCogsAverage;
+      const transferTotalCost = valuation.totalCogs;
 
       sourceStock.physicalQty -= input.qty;
-      sourceStock.fifoBatches = fifo.updatedBatches;
+      sourceStock.fifoBatches = valuation.updatedBatches;
       sourceStock.version += 1;
       sourceStock.lastSyncedAt = new Date().toISOString();
 
@@ -1759,7 +2217,7 @@ export class BusinessService {
       );
       targetStock.physicalQty += input.qty;
       targetStock.fifoBatches.push({
-        id: `fb-tr-${Date.now()}`,
+        id: `fb-tr-${uniqueSuffix()}`,
         batchRef: `TR-${fromBranch.code}`,
         remainingQty: input.qty,
         unitCost: transferUnitCost,
@@ -1770,7 +2228,7 @@ export class BusinessService {
 
       const nowIso = new Date().toISOString();
       const mvOut: StockMovementItem = {
-        id: `sm-trout-${Date.now()}`,
+        id: `sm-trout-${uniqueSuffix()}`,
         branchId: fromBranch.id,
         sku: variant.sku,
         productName: variant.productName,
@@ -1782,7 +2240,7 @@ export class BusinessService {
         createdAt: nowIso,
       };
       const mvIn: StockMovementItem = {
-        id: `sm-trin-${Date.now() + 1}`,
+        id: `sm-trin-${uniqueSuffix()}`,
         branchId: toBranch.id,
         sku: variant.sku,
         productName: variant.productName,
@@ -1794,6 +2252,77 @@ export class BusinessService {
         createdAt: nowIso,
       };
       draft.movements.unshift(mvIn, mvOut);
+
+      // Post balanced inter-branch clearing GL entries (1199) so each branch Balance Sheet stays accurate
+      // and consolidated 1199 nets cleanly to 0.00
+      if (decCompare(transferTotalCost, '0.00') > 0) {
+        const transferRef = `TRF-${uniqueSuffix().slice(-6)}`;
+        const seqOut = draft.journals.length + 1;
+        const jrnOut: JournalEntryItem = {
+          id: `jrn-trout-${uniqueSuffix()}-${seqOut}`,
+          journalNumber: `JV-${new Date().getFullYear()}-${String(seqOut).padStart(4, '0')}`,
+          branchId: fromBranch.id,
+          branchName: fromBranch.name,
+          entryDate: nowIso,
+          description: `Mutasi Stok Keluar ${variant.sku} (${input.qty} pcs) ke ${toBranch.code}`,
+          referenceType: 'STOCK_TRANSFER',
+          referenceId: transferRef,
+          status: JournalStatus.POSTED,
+          totalDebit: transferTotalCost,
+          totalCredit: transferTotalCost,
+          lines: [
+            {
+              accountCode: '1199',
+              accountName: 'Rekening Perantara Mutasi Antar Cabang',
+              accountType: AccountType.ASSET,
+              debit: transferTotalCost,
+              credit: '0.00',
+              memo: `Kirim ${input.qty} pcs ${variant.sku} ke ${toBranch.name}`,
+            },
+            {
+              accountCode: '1201',
+              accountName: 'Persediaan Barang Dagang',
+              accountType: AccountType.ASSET,
+              debit: '0.00',
+              credit: transferTotalCost,
+              memo: `Pengurangan stok cabang asal ${fromBranch.code}`,
+            },
+          ],
+        };
+        const seqIn = draft.journals.length + 2;
+        const jrnIn: JournalEntryItem = {
+          id: `jrn-trin-${uniqueSuffix()}-${seqIn}`,
+          journalNumber: `JV-${new Date().getFullYear()}-${String(seqIn).padStart(4, '0')}`,
+          branchId: toBranch.id,
+          branchName: toBranch.name,
+          entryDate: nowIso,
+          description: `Mutasi Stok Masuk ${variant.sku} (${input.qty} pcs) dari ${fromBranch.code}`,
+          referenceType: 'STOCK_TRANSFER',
+          referenceId: transferRef,
+          status: JournalStatus.POSTED,
+          totalDebit: transferTotalCost,
+          totalCredit: transferTotalCost,
+          lines: [
+            {
+              accountCode: '1201',
+              accountName: 'Persediaan Barang Dagang',
+              accountType: AccountType.ASSET,
+              debit: transferTotalCost,
+              credit: '0.00',
+              memo: `Terima ${input.qty} pcs ${variant.sku} dari ${fromBranch.name}`,
+            },
+            {
+              accountCode: '1199',
+              accountName: 'Rekening Perantara Mutasi Antar Cabang',
+              accountType: AccountType.ASSET,
+              debit: '0.00',
+              credit: transferTotalCost,
+              memo: `Penyeimbang mutasi antar cabang ${fromBranch.code} -> ${toBranch.code}`,
+            },
+          ],
+        };
+        draft.journals.unshift(jrnIn, jrnOut);
+      }
 
       appendAuditDraft(
         draft,
@@ -1868,14 +2397,15 @@ export class BusinessService {
         input.paymentSource === 'BANK' ? 'Bank / Rekening Toko' : 'Kas Cabang (Tunai)';
 
       const journal: JournalEntryItem = {
-        id: `jrn-exp-${Date.now()}-${seq}`,
+        id: `jrn-exp-${uniqueSuffix()}-${seq}`,
         journalNumber,
         branchId: branch.id,
         branchName: branch.name,
         entryDate: new Date().toISOString(),
         description: `Pengeluaran ${category}: ${desc}`,
         referenceType: 'OPERATING_EXPENSE',
-        referenceId: `EXP-${Date.now().toString().slice(-6)}`,
+        referenceId: `EXP-${uniqueSuffix().slice(-6)}`,
+        expenseCategory: category,
         status: JournalStatus.POSTED,
         totalDebit: normalizedAmount,
         totalCredit: normalizedAmount,
@@ -2010,9 +2540,16 @@ export class BusinessService {
           return;
         }
 
-        const sku =
-          row.sku?.trim().toUpperCase() ||
-          `${(cleanName.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6) || 'PRD')}-${String(draft.variants.length + 1).padStart(3, '0')}`;
+        let sku = row.sku?.trim().toUpperCase() || '';
+        if (!sku) {
+          const prefix = cleanName.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6) || 'PRD';
+          let seqNum = draft.variants.length + 1;
+          sku = `${prefix}-${String(seqNum).padStart(3, '0')}`;
+          while (draft.variants.some((v) => v.sku.toUpperCase() === sku)) {
+            seqNum += 1;
+            sku = `${prefix}-${String(seqNum).padStart(3, '0')}`;
+          }
+        }
 
         if (draft.variants.some((v) => v.sku.toUpperCase() === sku)) {
           skipped.push({ row: rowNum, productName: cleanName, reason: `SKU "${sku}" sudah terdaftar.` });
@@ -2068,8 +2605,14 @@ export class BusinessService {
           variantName: (row.variantName?.trim() || 'Standar').slice(0, 80),
           accentHex: '#0F766E',
           basePrice: normalizedBase,
-          memberPrice: row.memberPrice ? decAdd(row.memberPrice, '0.00') : normalizedBase,
-          wholesalePrice: row.wholesalePrice ? decAdd(row.wholesalePrice, '0.00') : normalizedBase,
+          memberPrice:
+            row.memberPrice && decCompare(decAdd(row.memberPrice, '0.00'), '0.00') > 0
+              ? decAdd(row.memberPrice, '0.00')
+              : normalizedBase,
+          wholesalePrice:
+            row.wholesalePrice && decCompare(decAdd(row.wholesalePrice, '0.00'), '0.00') > 0
+              ? decAdd(row.wholesalePrice, '0.00')
+              : normalizedBase,
           wholesaleMinQty: Math.max(1, Math.trunc(row.wholesaleMinQty || 5)),
           defaultCostPrice: normalizedCost,
           weightGrams: Math.max(1, Math.trunc(row.weightGrams || 500)),
@@ -2178,6 +2721,8 @@ export class BusinessService {
       templates: snap.templates,
       inquiries: snap.inquiries,
       auditLogs: snap.auditLogs,
+      vouchers: snap.vouchers,
+      customers: snap.customers,
       staffAccounts: snap.staffAccounts.map((acc) => ({
         id: acc.id,
         username: acc.username,
@@ -2208,6 +2753,8 @@ export class BusinessService {
       templates?: MessageTemplateItem[];
       inquiries?: StockInquiryItem[];
       auditLogs?: AuditLogItem[];
+      vouchers?: VoucherItem[];
+      customers?: CustomerRecord[];
     },
     session: StaffSessionInfo
   ): {
@@ -2220,8 +2767,37 @@ export class BusinessService {
       if (!Array.isArray(backup.branches) || backup.branches.length === 0) {
         throw new Error('File backup tidak valid: minimal harus berisi 1 cabang toko.');
       }
+      if (
+        backup.branches.some(
+          (b) =>
+            !b ||
+            typeof b.id !== 'string' ||
+            !b.id.trim() ||
+            typeof b.code !== 'string' ||
+            !b.code.trim() ||
+            typeof b.name !== 'string' ||
+            !b.name.trim()
+        )
+      ) {
+        throw new Error('File backup tidak valid: data cabang tidak lengkap (id/kode/nama wajib ada).');
+      }
+      if (!backup.branches.some((b) => b.isActive)) {
+        throw new Error('File backup tidak valid: minimal harus ada 1 cabang yang berstatus aktif.');
+      }
       if (!backup.storeSettings || typeof backup.storeSettings.storeName !== 'string') {
         throw new Error('File backup tidak valid: pengaturan toko (storeSettings) tidak ditemukan.');
+      }
+      const decFieldPattern = /^\d+(\.\d{1,2})?$/;
+      const numericSettingChecks: Array<[string, unknown]> = [
+        ['taxRatePercent', backup.storeSettings.taxRatePercent],
+        ['shippingRatePerKm', backup.storeSettings.shippingRatePerKm],
+        ['minShippingFee', backup.storeSettings.minShippingFee],
+        ['poDpPercent', backup.storeSettings.poDpPercent],
+      ];
+      for (const [label, val] of numericSettingChecks) {
+        if (val !== undefined && (typeof val !== 'string' || !decFieldPattern.test(val.trim()))) {
+          throw new Error(`File backup tidak valid: nilai pengaturan "${label}" bukan angka desimal valid.`);
+        }
       }
 
       const validBranchIds = new Set(backup.branches.map((b) => b.id));
@@ -2242,7 +2818,9 @@ export class BusinessService {
         updatedAt: new Date().toISOString(),
       };
       draft.branches = backup.branches;
-      draft.variants = Array.isArray(backup.variants) ? backup.variants : [];
+      draft.variants = Array.isArray(backup.variants)
+        ? backup.variants.map((v) => ({ ...v, isActive: v.isActive ?? true }))
+        : [];
       draft.stocks = Array.isArray(backup.stocks) ? backup.stocks : [];
       draft.movements = Array.isArray(backup.movements) ? backup.movements : [];
       draft.orders = Array.isArray(backup.orders) ? backup.orders : [];
@@ -2253,6 +2831,8 @@ export class BusinessService {
       }
       draft.inquiries = Array.isArray(backup.inquiries) ? backup.inquiries : [];
       draft.auditLogs = Array.isArray(backup.auditLogs) ? backup.auditLogs : [];
+      draft.vouchers = Array.isArray(backup.vouchers) ? backup.vouchers : [];
+      draft.customers = Array.isArray(backup.customers) ? backup.customers : [];
       draft.syncedOfflineTxIds = draft.orders
         .map((o) => o.offlineClientTxId)
         .filter((id): id is string => Boolean(id));
@@ -2296,6 +2876,31 @@ export class BusinessService {
       assertBranchAccess(session, order.branchId);
       if (!canTransitionOrderStatus(order.status, nextStatus)) {
         throw new Error(`Status pesanan tidak dapat diubah dari ${order.status} ke ${nextStatus}.`);
+      }
+      if (nextStatus === OrderStatus.PAID && decCompare(order.remainingBalance, '0.00') > 0) {
+        throw new Error(
+          'Gunakan tombol "Konfirmasi Pembayaran" agar uang masuk tercatat resmi ke pembukuan kas/bank.'
+        );
+      }
+      if (
+        order.status === OrderStatus.PENDING &&
+        nextStatus === OrderStatus.PACKED &&
+        order.deliveryMethod !== 'COD' &&
+        decCompare(order.paidAmount, '0.00') <= 0
+      ) {
+        throw new Error(
+          'Pesanan belum dibayar. Konfirmasi pembayaran dulu sebelum menandai pesanan Dikemas.'
+        );
+      }
+      if (
+        (nextStatus === OrderStatus.SHIPPED || nextStatus === OrderStatus.COMPLETED) &&
+        order.orderType === OrderType.PRE_ORDER &&
+        order.deliveryMethod !== 'COD' &&
+        decCompare(order.remainingBalance, '0.00') > 0
+      ) {
+        throw new Error(
+          'Sisa pelunasan Pre-Order belum lunas. Konfirmasi pembayaran sisa tagihan dulu sebelum mengirim pesanan.'
+        );
       }
       order.status = nextStatus;
       if (nextStatus === OrderStatus.SHIPPED) {
@@ -2446,11 +3051,13 @@ export class BusinessService {
         }
       }
 
-      const isPurePreOrderUnrecognized =
+      const isUnrecognizedNonCodPurePo =
         order.orderType === OrderType.PRE_ORDER &&
         !order.poRevenueRecognized &&
-        decCompare(openReceivable1103, '0.00') <= 0 &&
         order.deliveryMethod !== 'COD';
+
+      const isPurePreOrderDeposit =
+        isUnrecognizedNonCodPurePo && decCompare(openReceivable1103, amountToSettle) < 0;
 
       const journal = generatePaymentSettlementJournal({
         order,
@@ -2458,7 +3065,11 @@ export class BusinessService {
         paymentMethod: input.paymentMethod,
         gatewayFee,
         journalSequence: draft.journals.length + 1,
-        isPreorderDeposit: isPurePreOrderUnrecognized,
+        isPreorderDeposit: isPurePreOrderDeposit,
+        receivableCreditAmount:
+          isPurePreOrderDeposit && decCompare(openReceivable1103, '0.00') > 0
+            ? openReceivable1103
+            : undefined,
       });
       draft.journals.unshift(journal);
 
@@ -2506,12 +3117,14 @@ export class BusinessService {
 
       // If refunding a POS transaction from an OPEN shift on the same branch, reconcile shift drawer totals
       if (order.channel === SalesChannel.POS && decCompare(order.paidAmount, '0.00') > 0) {
-        const openShift = draft.shifts.find(
-          (s) =>
-            s.branchId === order.branchId &&
-            s.status === 'OPEN' &&
-            Date.parse(order.createdAt) >= Date.parse(s.openedAt)
-        );
+        const openShift = order.posShiftId
+          ? draft.shifts.find((s) => s.id === order.posShiftId && s.status === 'OPEN')
+          : draft.shifts.find(
+              (s) =>
+                s.branchId === order.branchId &&
+                s.status === 'OPEN' &&
+                Date.parse(order.createdAt) >= Date.parse(s.openedAt)
+            );
         if (openShift) {
           const nonCashPaid = decSum(
             order.payments.filter((p) => p.method !== PaymentMethod.CASH).map((p) => p.amount)
@@ -2525,8 +3138,34 @@ export class BusinessService {
             decCompare(nextCashSales, '0.00') > 0 ? nextCashSales : '0.00';
           openShift.totalNonCashSales =
             decCompare(nextNonCashSales, '0.00') > 0 ? nextNonCashSales : '0.00';
-          openShift.expectedCash = decAdd(openShift.openingCash, openShift.totalCashSales);
+          const recomputedExpected = recomputeShiftExpectedCash(openShift);
+          openShift.expectedCash =
+            decCompare(recomputedExpected, '0.00') > 0 ? recomputedExpected : '0.00';
           openShift.transactionCount = Math.max(0, openShift.transactionCount - 1);
+        }
+      }
+
+      // Restore voucher usage quota if order used a voucher
+      if (order.voucherCode) {
+        const usedVoucher = draft.vouchers.find(
+          (v) => v.code.toUpperCase() === order.voucherCode?.toUpperCase()
+        );
+        if (usedVoucher) {
+          usedVoucher.usedCount = Math.max(0, usedVoucher.usedCount - 1);
+        }
+      }
+
+      // Adjust customer stats on cancel/refund (skip generic walk-in placeholder)
+      if (order.customerName.trim().toLowerCase() !== 'pelanggan walk-in') {
+        const cust = findMatchingCustomer(
+          draft.customers,
+          order.customerWhatsapp,
+          order.customerEmail
+        );
+        if (cust) {
+          cust.orderCount = Math.max(0, cust.orderCount - 1);
+          const nextSpent = decSub(cust.totalSpent, order.grandTotal);
+          cust.totalSpent = decCompare(nextSpent, '0.00') > 0 ? nextSpent : '0.00';
         }
       }
 
@@ -2552,10 +3191,16 @@ export class BusinessService {
             if (stock) {
               const unitCost =
                 decCompare(item.unitCogs, '0.00') > 0 ? item.unitCogs : stock.weightedAvgCost;
+              stock.weightedAvgCost = calculateWeightedAverageCost(
+                stock.physicalQty,
+                stock.weightedAvgCost,
+                item.qty,
+                unitCost
+              );
               stock.physicalQty += item.qty;
               stock.soldQtyCumulative = Math.max(0, stock.soldQtyCumulative - item.qty);
               stock.fifoBatches.push({
-                id: `fb-ret-${Date.now()}-${Math.floor(Math.random() * 999)}`,
+                id: `fb-ret-${uniqueSuffix()}`,
                 batchRef: `RET-${order.orderCode}`,
                 remainingQty: item.qty,
                 unitCost,
@@ -2565,7 +3210,7 @@ export class BusinessService {
               stock.lastSyncedAt = nowIso;
 
               const mv: StockMovementItem = {
-                id: `sm-ret-${Date.now()}-${item.sku}-${Math.floor(Math.random() * 999)}`,
+                id: `sm-ret-${uniqueSuffix()}-${item.sku}`,
                 branchId: order.branchId,
                 sku: item.sku,
                 productName: item.productName,
@@ -2622,15 +3267,21 @@ export class BusinessService {
       const order = draft.orders.find((o) => o.id === orderId);
       if (!order) throw new Error('Pesanan tidak ditemukan.');
       assertBranchAccess(session, order.branchId);
-      if (order.status === OrderStatus.CANCELLED || order.status === OrderStatus.REFUNDED) {
-        throw new Error('Ongkos kirim pesanan yang dibatalkan/diretur tidak dapat diubah.');
+      if (
+        order.status === OrderStatus.CANCELLED ||
+        order.status === OrderStatus.REFUNDED ||
+        order.status === OrderStatus.SHIPPED ||
+        order.status === OrderStatus.COMPLETED
+      ) {
+        throw new Error(
+          'Ongkos kirim tidak dapat diubah setelah pesanan dikirim, selesai, dibatalkan, atau diretur.'
+        );
       }
       const nextCost = decAdd(input.shippingCost, '0.00');
       if (decCompare(nextCost, '0.00') < 0) {
         throw new Error('Nominal ongkos kirim tidak boleh negatif.');
       }
       const oldShippingCost = order.shippingCost;
-      const oldRemaining = order.remainingBalance;
       const delta = decSub(nextCost, oldShippingCost);
       const nextDelivery = input.deliveryMethod ?? order.deliveryMethod ?? 'STORE_COURIER';
       order.deliveryMethod = nextDelivery;
@@ -2649,83 +3300,136 @@ export class BusinessService {
       order.remainingBalance = decCompare(nextRemaining, '0.00') > 0 ? nextRemaining : '0.00';
 
       if (decCompare(delta, '0.00') !== 0) {
+        if (order.customerName.trim().toLowerCase() !== 'pelanggan walk-in') {
+          const cust = findMatchingCustomer(
+            draft.customers,
+            order.customerWhatsapp,
+            order.customerEmail
+          );
+          if (cust) {
+            const nextSpent = decAdd(cust.totalSpent, delta);
+            cust.totalSpent = decCompare(nextSpent, '0.00') > 0 ? nextSpent : '0.00';
+          }
+        }
+
         const isIncrease = decCompare(delta, '0.00') > 0;
         const absDelta = isIncrease ? delta : decSub('0.00', delta);
-        const seq = draft.journals.length + 1;
-        const journalNumber = `JV-${new Date().getFullYear()}-${String(seq).padStart(4, '0')}`;
+        const isUnfulfilledPurePo =
+          order.orderType === OrderType.PRE_ORDER &&
+          !order.poRevenueRecognized &&
+          order.items.every((i) => Boolean(i.isPreorder));
 
-        // On shipping decrease, clear open receivable (1103) first; book any overpaid remainder to Refund Liability (2104)
-        const decreaseLines = (() => {
-          const arReduction =
-            decCompare(oldRemaining, absDelta) >= 0 ? absDelta : oldRemaining;
-          const refundLiability = decSub(absDelta, arReduction);
-          const arr: JournalEntryItem['lines'] = [
-            {
-              accountCode: '4102',
-              accountName: 'Pendapatan Jasa Kirim',
-              accountType: AccountType.REVENUE,
-              debit: absDelta,
-              credit: '0.00',
-              memo: `Pengurangan ongkir ${order.orderCode} (${order.shippingNote})`,
-            },
-          ];
-          if (decCompare(arReduction, '0.00') > 0) {
-            arr.push({
-              accountCode: '1103',
-              accountName: 'Piutang Pelanggan / COD',
-              accountType: AccountType.ASSET,
-              debit: '0.00',
-              credit: arReduction,
-              memo: `Koreksi piutang ongkir ${order.orderCode}`,
-            });
+        // Compute actual open receivable (1103) currently booked in GL for this order
+        let openReceivable1103: DecimalStr = '0.00';
+        for (const jrn of draft.journals) {
+          if (jrn.referenceId !== order.orderCode || jrn.status !== JournalStatus.POSTED) continue;
+          for (const line of jrn.lines) {
+            if (line.accountCode === '1103') {
+              openReceivable1103 = decAdd(openReceivable1103, decSub(line.debit, line.credit));
+            }
           }
-          if (decCompare(refundLiability, '0.00') > 0) {
-            arr.push({
-              accountCode: '2104',
-              accountName: 'Utang Kelebihan Bayar / Refund Pelanggan',
-              accountType: AccountType.LIABILITY,
-              debit: '0.00',
-              credit: refundLiability,
-              memo: `Kelebihan bayar ongkir ${order.orderCode} (perlu refund/potongan)`,
-            });
-          }
-          return arr;
-        })();
+        }
+        const safeOpenAr: DecimalStr =
+          decCompare(openReceivable1103, '0.00') > 0 ? openReceivable1103 : '0.00';
 
-        const shippingJournal: JournalEntryItem = {
-          id: `jrn-ship-${Date.now()}-${seq}`,
-          journalNumber,
-          branchId: order.branchId,
-          branchName: order.branchName,
-          entryDate: new Date().toISOString(),
-          description: `Penyesuaian Ongkir ${order.orderCode} (${isIncrease ? '+' : '-'}Rp ${absDelta})`,
-          referenceType: 'SHIPPING_ADJUSTMENT',
-          referenceId: order.orderCode,
-          status: JournalStatus.POSTED,
-          totalDebit: absDelta,
-          totalCredit: absDelta,
-          lines: isIncrease
-            ? [
-                {
-                  accountCode: '1103',
-                  accountName: 'Piutang Pelanggan / COD',
-                  accountType: AccountType.ASSET,
-                  debit: absDelta,
-                  credit: '0.00',
-                  memo: `Penambahan ongkir ${order.orderCode} (${order.shippingNote})`,
-                },
-                {
-                  accountCode: '4102',
-                  accountName: 'Pendapatan Jasa Kirim',
-                  accountType: AccountType.REVENUE,
-                  debit: '0.00',
-                  credit: absDelta,
-                  memo: `Penyesuaian pendapatan jasa kirim ${order.orderCode}`,
-                },
-              ]
-            : decreaseLines,
-        };
-        draft.journals.unshift(shippingJournal);
+        // On shipping decrease for unfulfilled pure PO, only adjust GL for booked 1103 or actual overpayment above new grandTotal
+        const overpaidAmount: DecimalStr =
+          !isIncrease && decCompare(order.paidAmount, order.grandTotal) > 0
+            ? decSub(order.paidAmount, order.grandTotal)
+            : '0.00';
+        const poBookedDecreaseCap = decAdd(safeOpenAr, overpaidAmount);
+        const effectiveDecreaseAmount: DecimalStr = isUnfulfilledPurePo
+          ? decCompare(absDelta, poBookedDecreaseCap) > 0
+            ? poBookedDecreaseCap
+            : absDelta
+          : absDelta;
+        const shouldPostJournal = isIncrease || decCompare(effectiveDecreaseAmount, '0.00') > 0;
+
+        if (shouldPostJournal) {
+          const seq = draft.journals.length + 1;
+          const journalNumber = `JV-${new Date().getFullYear()}-${String(seq).padStart(4, '0')}`;
+          const shippingCreditCode = isUnfulfilledPurePo ? '2103' : '4102';
+          const shippingCreditName = isUnfulfilledPurePo
+            ? 'Pendapatan Diterima Dimuka (Pre-Order)'
+            : 'Pendapatan Jasa Kirim';
+          const shippingCreditType = isUnfulfilledPurePo ? AccountType.LIABILITY : AccountType.REVENUE;
+
+          // On shipping decrease, clear actual GL open receivable (1103) first; book any overpaid remainder to Refund Liability (2104)
+          const decreaseLines = (() => {
+            const arReduction =
+              decCompare(safeOpenAr, effectiveDecreaseAmount) >= 0
+                ? effectiveDecreaseAmount
+                : safeOpenAr;
+            const refundLiability = decSub(effectiveDecreaseAmount, arReduction);
+            const arr: JournalEntryItem['lines'] = [
+              {
+                accountCode: shippingCreditCode,
+                accountName: shippingCreditName,
+                accountType: shippingCreditType,
+                debit: effectiveDecreaseAmount,
+                credit: '0.00',
+                memo: `Pengurangan ongkir ${order.orderCode} (${order.shippingNote})`,
+              },
+            ];
+            if (decCompare(arReduction, '0.00') > 0) {
+              arr.push({
+                accountCode: '1103',
+                accountName: 'Piutang Pelanggan / COD',
+                accountType: AccountType.ASSET,
+                debit: '0.00',
+                credit: arReduction,
+                memo: `Koreksi piutang ongkir ${order.orderCode}`,
+              });
+            }
+            if (decCompare(refundLiability, '0.00') > 0) {
+              arr.push({
+                accountCode: '2104',
+                accountName: 'Utang Kelebihan Bayar / Refund Pelanggan',
+                accountType: AccountType.LIABILITY,
+                debit: '0.00',
+                credit: refundLiability,
+                memo: `Kelebihan bayar ongkir ${order.orderCode} (perlu refund/potongan)`,
+              });
+            }
+            return arr;
+          })();
+
+          const journalTotal = isIncrease ? absDelta : effectiveDecreaseAmount;
+          const shippingJournal: JournalEntryItem = {
+            id: `jrn-ship-${uniqueSuffix()}-${seq}`,
+            journalNumber,
+            branchId: order.branchId,
+            branchName: order.branchName,
+            entryDate: new Date().toISOString(),
+            description: `Penyesuaian Ongkir ${order.orderCode} (${isIncrease ? '+' : '-'}Rp ${journalTotal})`,
+            referenceType: 'SHIPPING_ADJUSTMENT',
+            referenceId: order.orderCode,
+            status: JournalStatus.POSTED,
+            totalDebit: journalTotal,
+            totalCredit: journalTotal,
+            lines: isIncrease
+              ? [
+                  {
+                    accountCode: '1103',
+                    accountName: 'Piutang Pelanggan / COD',
+                    accountType: AccountType.ASSET,
+                    debit: journalTotal,
+                    credit: '0.00',
+                    memo: `Penambahan ongkir ${order.orderCode} (${order.shippingNote})`,
+                  },
+                  {
+                    accountCode: shippingCreditCode,
+                    accountName: shippingCreditName,
+                    accountType: shippingCreditType,
+                    debit: '0.00',
+                    credit: journalTotal,
+                    memo: `Penyesuaian ongkir ${order.orderCode}`,
+                  },
+                ]
+              : decreaseLines,
+          };
+          draft.journals.unshift(shippingJournal);
+        }
       }
 
       appendAuditDraft(
@@ -2765,16 +3469,23 @@ export class BusinessService {
     });
   }
 
-  createInquiry(input: {
-    branchId: string;
-    sku: string;
-    productName: string;
-    buyerName: string;
-    initialMessage: string;
-    senderType?: 'ADMIN_KASIR' | 'BUYER' | 'RESTOCKER';
-  }): StockInquiryItem {
+  createInquiry(
+    input: {
+      branchId: string;
+      sku: string;
+      productName: string;
+      buyerName: string;
+      initialMessage: string;
+      senderType?: 'ADMIN_KASIR' | 'BUYER' | 'RESTOCKER';
+    },
+    session?: StaffSessionInfo
+  ): StockInquiryItem {
     return this.store.transaction((draft) => {
-      const branch = draft.branches.find((b) => b.id === input.branchId) ?? draft.branches[0];
+      const branch = draft.branches.find((b) => b.id === input.branchId);
+      if (!branch) throw new Error('Cabang tidak ditemukan.');
+      if (session) {
+        assertBranchAccess(session, branch.id);
+      }
       const nowTime =
         new Date().toLocaleTimeString('id-ID', {
           hour: '2-digit',
@@ -2782,8 +3493,8 @@ export class BusinessService {
         }) + ' WIB';
       const initialSenderType = input.senderType ?? 'ADMIN_KASIR';
       const created: StockInquiryItem = {
-        id: `inq-${Date.now()}`,
-        ticketCode: `INQ-${Date.now().toString().slice(-4)}`,
+        id: `inq-${uniqueSuffix()}`,
+        ticketCode: `INQ-${uniqueSuffix().slice(-5)}`,
         branchId: branch.id,
         branchName: branch.name,
         sku: input.sku,
@@ -2793,7 +3504,7 @@ export class BusinessService {
         status: 'OPEN',
         messages: [
           {
-            id: `msg-${Date.now()}`,
+            id: `msg-${uniqueSuffix()}`,
             senderType: initialSenderType,
             senderLabel: input.buyerName.trim() || 'Admin / Kasir',
             body: input.initialMessage.trim(),
@@ -2808,13 +3519,17 @@ export class BusinessService {
 
   appendInquiryMessage(
     inquiryId: string,
-    input: { senderType: 'ADMIN_KASIR' | 'BUYER' | 'RESTOCKER'; body: string; senderLabel?: string }
+    input: { senderType: 'ADMIN_KASIR' | 'BUYER' | 'RESTOCKER'; body: string; senderLabel?: string },
+    session?: StaffSessionInfo
   ): StockInquiryItem {
     return this.store.transaction((draft) => {
       const inq = draft.inquiries.find((i) => i.id === inquiryId);
       if (!inq) throw new Error('Tiket tanya stok tidak ditemukan.');
+      if (session) {
+        assertBranchAccess(session, inq.branchId);
+      }
       inq.messages.push({
-        id: `msg-${Date.now()}-${Math.floor(Math.random() * 999)}`,
+        id: `msg-${uniqueSuffix()}`,
         senderType: input.senderType,
         senderLabel:
           input.senderLabel ||
@@ -2868,6 +3583,327 @@ export class BusinessService {
         `Status tiket ${inq.ticketCode} diubah menjadi ${status}.`
       );
       return inq;
+    });
+  }
+
+  // =========================================================================
+  // VOUCHER & PROMO ENGINE
+  // =========================================================================
+
+  validateVoucher(
+    code: string,
+    itemsSubtotal: DecimalStr
+  ): { voucher: VoucherItem; discountAmount: DecimalStr } {
+    const snap = this.store.getSnapshot();
+    const normCode = code.trim().toUpperCase();
+    const voucher = snap.vouchers.find((v) => v.code.toUpperCase() === normCode);
+    if (!voucher) {
+      throw new Error(`Kode voucher "${normCode}" tidak ditemukan.`);
+    }
+    const res = calculateVoucherDiscount(voucher, decAdd(itemsSubtotal, '0.00'));
+    if (!res.valid) {
+      throw new Error(res.error || 'Voucher tidak dapat digunakan.');
+    }
+    return { voucher, discountAmount: res.discountAmount };
+  }
+
+  createVoucher(
+    input: {
+      code: string;
+      name: string;
+      discountType: VoucherDiscountType;
+      discountValue: DecimalStr;
+      maxDiscountAmount?: DecimalStr;
+      minOrderAmount?: DecimalStr;
+      maxUsageCount?: number;
+      expiresAt?: string;
+      isActive?: boolean;
+    },
+    session: StaffSessionInfo
+  ): VoucherItem {
+    return this.store.transaction((draft) => {
+      const code = input.code.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+      if (code.length < 3 || code.length > 24) {
+        throw new Error('Kode voucher harus 3–24 huruf/angka (contoh: HEMAT10).');
+      }
+      if (draft.vouchers.some((v) => v.code.toUpperCase() === code)) {
+        throw new Error(`Kode voucher "${code}" sudah terdaftar.`);
+      }
+      const val = decAdd(input.discountValue, '0.00');
+      if (decCompare(val, '0.00') <= 0) {
+        throw new Error('Nilai diskon voucher harus lebih dari 0.');
+      }
+      if (input.discountType === 'PERCENT' && decCompare(val, '100.00') > 0) {
+        throw new Error('Diskon persentase tidak boleh lebih dari 100%.');
+      }
+      if (input.expiresAt?.trim() && !isValidIsoOrDateString(input.expiresAt)) {
+        throw new Error('Format tanggal kedaluwarsa voucher tidak valid.');
+      }
+      const voucher: VoucherItem = {
+        id: `vch-${uniqueSuffix()}`,
+        code,
+        name: input.name.trim().slice(0, 80) || `Promo ${code}`,
+        discountType: input.discountType,
+        discountValue: val,
+        maxDiscountAmount: input.maxDiscountAmount
+          ? decAdd(input.maxDiscountAmount, '0.00')
+          : undefined,
+        minOrderAmount: input.minOrderAmount ? decAdd(input.minOrderAmount, '0.00') : '0.00',
+        maxUsageCount:
+          input.maxUsageCount !== undefined && input.maxUsageCount > 0
+            ? input.maxUsageCount
+            : undefined,
+        usedCount: 0,
+        expiresAt: input.expiresAt?.trim() || undefined,
+        isActive: input.isActive !== false,
+        createdAt: new Date().toISOString(),
+      };
+      draft.vouchers.unshift(voucher);
+      appendAuditDraft(
+        draft,
+        actorFromSession(session),
+        'ALL',
+        'VOUCHER_CREATED',
+        'Voucher',
+        voucher.code,
+        `Voucher promo ${voucher.code} (${voucher.discountType === 'PERCENT' ? `${voucher.discountValue}%` : `Rp ${voucher.discountValue}`}) dibuat.`
+      );
+      return voucher;
+    });
+  }
+
+  updateVoucher(
+    voucherId: string,
+    patch: Partial<
+      Pick<
+        VoucherItem,
+        | 'name'
+        | 'discountType'
+        | 'discountValue'
+        | 'maxDiscountAmount'
+        | 'minOrderAmount'
+        | 'maxUsageCount'
+        | 'expiresAt'
+        | 'isActive'
+      >
+    >,
+    session: StaffSessionInfo
+  ): VoucherItem {
+    return this.store.transaction((draft) => {
+      const target = draft.vouchers.find((v) => v.id === voucherId);
+      if (!target) throw new Error('Voucher tidak ditemukan.');
+      if (patch.name !== undefined) target.name = patch.name.trim().slice(0, 80) || target.name;
+      const nextDiscountType = patch.discountType ?? target.discountType;
+      const nextDiscountValue =
+        patch.discountValue !== undefined
+          ? decAdd(patch.discountValue, '0.00')
+          : target.discountValue;
+      if (decCompare(nextDiscountValue, '0.00') <= 0) {
+        throw new Error('Nilai diskon harus lebih dari 0.');
+      }
+      if (nextDiscountType === 'PERCENT' && decCompare(nextDiscountValue, '100.00') > 0) {
+        throw new Error('Diskon persentase maksimal 100%.');
+      }
+      target.discountType = nextDiscountType;
+      target.discountValue = nextDiscountValue;
+      if (patch.maxDiscountAmount !== undefined) {
+        target.maxDiscountAmount = patch.maxDiscountAmount
+          ? decAdd(patch.maxDiscountAmount, '0.00')
+          : undefined;
+      }
+      if (patch.minOrderAmount !== undefined) {
+        target.minOrderAmount = decAdd(patch.minOrderAmount, '0.00');
+      }
+      if (patch.maxUsageCount !== undefined) {
+        target.maxUsageCount = patch.maxUsageCount > 0 ? patch.maxUsageCount : undefined;
+      }
+      if (patch.expiresAt !== undefined) {
+        const cleanExp = patch.expiresAt.trim();
+        if (cleanExp && !isValidIsoOrDateString(cleanExp)) {
+          throw new Error('Format tanggal kedaluwarsa voucher tidak valid.');
+        }
+        target.expiresAt = cleanExp || undefined;
+      }
+      if (patch.isActive !== undefined) target.isActive = Boolean(patch.isActive);
+
+      appendAuditDraft(
+        draft,
+        actorFromSession(session),
+        'ALL',
+        'VOUCHER_UPDATED',
+        'Voucher',
+        target.code,
+        `Voucher ${target.code} diperbarui (Status: ${target.isActive ? 'Aktif' : 'Nonaktif'}).`
+      );
+      return target;
+    });
+  }
+
+  deleteVoucher(voucherId: string, session: StaffSessionInfo): void {
+    this.store.transaction((draft) => {
+      const idx = draft.vouchers.findIndex((v) => v.id === voucherId);
+      if (idx === -1) throw new Error('Voucher tidak ditemukan.');
+      const [removed] = draft.vouchers.splice(idx, 1);
+      appendAuditDraft(
+        draft,
+        actorFromSession(session),
+        'ALL',
+        'VOUCHER_DELETED',
+        'Voucher',
+        removed.code,
+        `Voucher ${removed.code} dihapus.`
+      );
+    });
+  }
+
+  // =========================================================================
+  // CUSTOMER CRM & MEMBER DIRECTORY
+  // =========================================================================
+
+  createOrUpdateCustomer(
+    input: {
+      name: string;
+      whatsapp: string;
+      email?: string;
+      tier?: PriceTierType;
+      notes?: string;
+    },
+    session: StaffSessionInfo
+  ): CustomerRecord {
+    return this.store.transaction((draft) => {
+      const cleanName = input.name.trim().slice(0, 100);
+      if (cleanName.length < 2) {
+        throw new Error('Nama pelanggan minimal 2 karakter.');
+      }
+      const normWa = normalizeWhatsappDigits(input.whatsapp || '');
+      const normEmail = input.email?.trim().toLowerCase() || undefined;
+      if (normWa.length < 6 && !normEmail) {
+        throw new Error('Masukkan nomor WhatsApp yang valid atau email pelanggan.');
+      }
+
+      const existing = findMatchingCustomer(draft.customers, normWa, normEmail);
+      const allowedTier =
+        session.role === 'ADMIN' && input.tier ? input.tier : existing?.tier ?? PriceTierType.RETAIL;
+
+      if (existing) {
+        if (
+          normWa.length >= 6 &&
+          draft.customers.some((c) => c.id !== existing.id && normalizeWhatsappDigits(c.whatsapp) === normWa)
+        ) {
+          throw new Error('Nomor WhatsApp tersebut sudah terdaftar pada pelanggan lain.');
+        }
+        if (
+          normEmail &&
+          draft.customers.some((c) => c.id !== existing.id && c.email?.toLowerCase() === normEmail)
+        ) {
+          throw new Error('Email tersebut sudah terdaftar pada pelanggan lain.');
+        }
+        existing.name = cleanName;
+        if (normWa.length >= 6) existing.whatsapp = normWa;
+        if (normEmail !== undefined) existing.email = normEmail || undefined;
+        existing.tier = allowedTier;
+        if (input.notes !== undefined) existing.notes = input.notes.trim().slice(0, 300);
+        appendAuditDraft(
+          draft,
+          actorFromSession(session),
+          'ALL',
+          'CUSTOMER_UPDATED',
+          'Customer',
+          existing.whatsapp || existing.id,
+          `Data pelanggan ${existing.name} (${existing.tier}) diperbarui.`
+        );
+        return existing;
+      }
+
+      const created: CustomerRecord = {
+        id: `cust-${uniqueSuffix()}`,
+        name: cleanName,
+        whatsapp: normWa,
+        email: normEmail,
+        tier: allowedTier,
+        notes: input.notes?.trim().slice(0, 300) || '',
+        orderCount: 0,
+        totalSpent: '0.00',
+        createdAt: new Date().toISOString(),
+      };
+      draft.customers.unshift(created);
+      appendAuditDraft(
+        draft,
+        actorFromSession(session),
+        'ALL',
+        'CUSTOMER_CREATED',
+        'Customer',
+        created.whatsapp || created.id,
+        `Pelanggan baru ${created.name} (${created.tier}) ditambahkan ke Buku Pelanggan.`
+      );
+      return created;
+    });
+  }
+
+  updateCustomer(
+    customerId: string,
+    patch: {
+      name?: string;
+      whatsapp?: string;
+      email?: string;
+      tier?: PriceTierType;
+      notes?: string;
+    },
+    session: StaffSessionInfo
+  ): CustomerRecord {
+    return this.store.transaction((draft) => {
+      const target = draft.customers.find((c) => c.id === customerId);
+      if (!target) throw new Error('Data pelanggan tidak ditemukan.');
+      if (patch.name !== undefined) {
+        const cleanName = patch.name.trim().slice(0, 100);
+        if (cleanName.length < 2) {
+          throw new Error('Nama pelanggan minimal 2 karakter.');
+        }
+        target.name = cleanName;
+      }
+      if (patch.whatsapp !== undefined) {
+        const normWa = normalizeWhatsappDigits(patch.whatsapp);
+        if (normWa.length < 6) {
+          throw new Error('Nomor WhatsApp pelanggan minimal 6 digit angka.');
+        }
+        if (
+          draft.customers.some(
+            (c) => c.id !== target.id && normalizeWhatsappDigits(c.whatsapp) === normWa
+          )
+        ) {
+          throw new Error('Nomor WhatsApp tersebut sudah digunakan pelanggan lain.');
+        }
+        target.whatsapp = normWa;
+      }
+      if (patch.email !== undefined) {
+        const normEmail = patch.email.trim().toLowerCase() || undefined;
+        if (
+          normEmail &&
+          draft.customers.some((c) => c.id !== target.id && c.email?.toLowerCase() === normEmail)
+        ) {
+          throw new Error('Email tersebut sudah digunakan pelanggan lain.');
+        }
+        target.email = normEmail;
+      }
+      if (patch.tier !== undefined) {
+        if (session.role !== 'ADMIN') {
+          throw new Error('Hanya Admin/Owner yang dapat mengubah level Member/Grosir pelanggan.');
+        }
+        target.tier = patch.tier;
+      }
+      if (patch.notes !== undefined) {
+        target.notes = patch.notes.trim().slice(0, 300);
+      }
+      appendAuditDraft(
+        draft,
+        actorFromSession(session),
+        'ALL',
+        'CUSTOMER_UPDATED',
+        'Customer',
+        target.whatsapp || target.id,
+        `Pelanggan ${target.name} diperbarui (Level: ${target.tier}).`
+      );
+      return target;
     });
   }
 }

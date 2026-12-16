@@ -18,6 +18,7 @@ import type {
   AuditLogItem,
   BranchItem,
   BranchStockItem,
+  CustomerRecord,
   JournalEntryItem,
   MessageTemplateItem,
   OrderItemRecord,
@@ -26,6 +27,7 @@ import type {
   StockInquiryItem,
   StockMovementItem,
   StoreSettings,
+  VoucherItem,
 } from '@tokoku/shared/types';
 import type { StaffAccountRecord } from './staffAuth';
 import { hasDatabaseUrl } from './storage/prismaClient';
@@ -49,6 +51,8 @@ export interface PersistedDatabaseState {
   templates: MessageTemplateItem[];
   inquiries: StockInquiryItem[];
   auditLogs: AuditLogItem[];
+  vouchers: VoucherItem[];
+  customers: CustomerRecord[];
   syncedOfflineTxIds: string[];
 }
 
@@ -76,6 +80,8 @@ export function createInitialDatabaseState(): PersistedDatabaseState {
     templates: deepClone(SEED_TEMPLATES),
     inquiries: deepClone(SEED_INQUIRIES),
     auditLogs: deepClone(SEED_AUDIT_LOGS),
+    vouchers: [],
+    customers: [],
     syncedOfflineTxIds: [],
   };
 }
@@ -113,6 +119,8 @@ export function normalizePersistedState(
     templates: Array.isArray(parsed.templates) ? parsed.templates : defaults.templates,
     inquiries: Array.isArray(parsed.inquiries) ? parsed.inquiries : defaults.inquiries,
     auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : defaults.auditLogs,
+    vouchers: Array.isArray(parsed.vouchers) ? parsed.vouchers : [],
+    customers: Array.isArray(parsed.customers) ? parsed.customers : [],
     syncedOfflineTxIds: Array.isArray(parsed.syncedOfflineTxIds)
       ? parsed.syncedOfflineTxIds
       : [],

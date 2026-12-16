@@ -286,6 +286,22 @@ test('resetDemoToCleanStore wipes demo coffee data, creates primary branch, and 
     const kasir = after.staffAccounts.find((a) => a.username === 'kasir_lama');
     assert.ok(kasir);
     assert.equal(kasir.branchId, after.branches[0].id);
+    assert.equal(after.storeSettings.demoCleared, true);
+
+    // Subsequent settings save + cold restart must preserve demoCleared=true and zero demo variants
+    service.updateStoreSettings({ storeName: 'Toko Berkah Baru' }, ADMIN_ALL);
+    const reloadedStore = new PersistentStore(filePath);
+    const reloadedService = new BusinessService(reloadedStore);
+    const adminBoot = reloadedService.getBootstrapPayload(ADMIN_ALL);
+    assert.equal(adminBoot.storeSettings.demoCleared, true);
+    assert.equal(adminBoot.storeSettings.storeName, 'Toko Berkah Baru');
+    assert.equal(adminBoot.variants.length, 0);
+    assert.equal(adminBoot.orders.length, 0);
+    assert.equal(adminBoot.branches.length, 1);
+    assert.equal(
+      (adminBoot as { storageStatus?: { durable: boolean } }).storageStatus?.durable,
+      true
+    );
   } finally {
     if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
   }

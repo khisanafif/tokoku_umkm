@@ -21,9 +21,14 @@ import {
   CreditCard,
   Download,
   ExternalLink,
+  MessageSquare,
+  MonitorSmartphone,
+  Plus,
   Search,
   Sparkles,
+  Tag,
   TrendingUp,
+  Wallet,
 } from 'lucide-react';
 import { decCompare, formatIDR } from '@tokoku/shared/decimal';
 import {
@@ -58,7 +63,9 @@ interface AnalyticsViewProps {
   stocks: BranchStockItem[];
   variants: ProductVariantItem[];
   storeSettings?: StoreSettings;
-  onNavigateSection?: (section: 'inventory' | 'settings' | 'pos' | 'whatsapp' | 'accounting') => void;
+  onNavigateSection?: (
+    section: 'inventory' | 'settings' | 'pos' | 'whatsapp' | 'accounting' | 'promo'
+  ) => void;
 }
 
 const ANALYTICS_DATE_PRESETS: Array<{ id: DateRangePreset; label: string }> = [
@@ -85,9 +92,7 @@ export function AnalyticsView({
   const [dateRange, setDateRange] = useState<DateRangePreset>('ALL');
   const [customStartDate, setCustomStartDate] = useState('');
   const [customEndDate, setCustomEndDate] = useState('');
-  const [chartMode, setChartMode] = useState<'DAILY' | 'BRANCH'>(
-    branches.length > 1 ? 'DAILY' : 'DAILY'
-  );
+  const [chartMode, setChartMode] = useState<'DAILY' | 'BRANCH'>('DAILY');
   const [copiedStoreUrl, setCopiedStoreUrl] = useState(false);
   const [searchQuery, setSearchQuery] = useState(
     'Strategi promosi UMKM dan perbandingan ongkir kurir lokal Indonesia'
@@ -245,7 +250,7 @@ export function AnalyticsView({
         },
         body: JSON.stringify({ query: searchQuery.trim() }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Gagal menjalankan riset pasar.');
       setSearchResult({ text: data.text, sources: data.sources ?? [] });
     } catch (err) {
@@ -283,7 +288,7 @@ export function AnalyticsView({
           },
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Gagal menjalankan analisis operasional.');
       setOpsInsight(data.text);
     } catch (err) {
@@ -293,16 +298,18 @@ export function AnalyticsView({
     }
   };
 
+  const effectiveChartMode = branches.length > 1 ? chartMode : 'DAILY';
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
-            Dashboard &amp; Analisis Konsolidasi
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900">
+            Beranda Bisnis · {storeSettings?.storeName || 'Toko Anda'}
           </h1>
           <p className="text-sm text-slate-500 mt-1">
             {selectedBranchId === 'ALL'
-              ? `Konsolidasi seluruh ${branches.length} cabang aktif · Pesanan batal/retur otomatis dikecualikan`
+              ? `Ringkasan seluruh ${branches.length} cabang aktif · Pesanan batal otomatis dikecualikan`
               : `Laporan cabang: ${branches.find((b) => b.id === selectedBranchId)?.name ?? selectedBranchId}`}
           </p>
         </div>
@@ -330,10 +337,75 @@ export function AnalyticsView({
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap"
           >
             <Download className="w-3.5 h-3.5" />
-            Ekspor CSV
+            Unduh Excel (CSV)
           </button>
         </div>
       </div>
+
+      {/* Quick Action Bar for Non-IT Owners & Admins */}
+      {onNavigateSection && (
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+          {(
+            [
+              {
+                sec: 'pos' as const,
+                title: 'Buka Kasir',
+                sub: 'Jual langsung di toko',
+                icon: MonitorSmartphone,
+                tone: 'bg-teal-50 text-teal-800 border-teal-200 hover:bg-teal-100',
+              },
+              {
+                sec: 'whatsapp' as const,
+                title: 'Pesanan & WA',
+                sub: 'Proses order & catat WA',
+                icon: MessageSquare,
+                tone: 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100',
+              },
+              {
+                sec: 'inventory' as const,
+                title: 'Produk & Stok',
+                sub: 'Tambah barang & harga',
+                icon: Plus,
+                tone: 'bg-sky-50 text-sky-800 border-sky-200 hover:bg-sky-100',
+              },
+              {
+                sec: 'promo' as const,
+                title: 'Promo & Pelanggan',
+                sub: 'Voucher & daftar member',
+                icon: Tag,
+                tone: 'bg-indigo-50 text-indigo-800 border-indigo-200 hover:bg-indigo-100',
+              },
+              {
+                sec: 'accounting' as const,
+                title: 'Catat Pengeluaran',
+                sub: 'Listrik, sewa, & laba',
+                icon: Wallet,
+                tone: 'bg-amber-50 text-amber-900 border-amber-200 hover:bg-amber-100',
+              },
+            ] as const
+          ).map((item) => {
+            const Icon = item.icon;
+            const effectiveChartMode = branches.length > 1 ? chartMode : 'DAILY';
+
+  return (
+              <button
+                key={item.sec}
+                type="button"
+                onClick={() => onNavigateSection(item.sec)}
+                className={`p-3 rounded-xl border text-left transition-all flex items-start gap-2.5 ${item.tone}`}
+              >
+                <Icon className="w-4 h-4 shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <div className="text-xs font-bold leading-tight truncate">{item.title}</div>
+                  <div className="text-[11px] opacity-80 leading-tight mt-0.5 line-clamp-1">
+                    {item.sub}
+                  </div>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {/* Period Filter Strip */}
       <div className="bg-white border border-slate-200 rounded-lg px-4 py-2.5 space-y-2.5">
@@ -612,12 +684,12 @@ export function AnalyticsView({
             <div>
               <h2 className="text-base font-semibold text-slate-900 flex items-center gap-1.5">
                 <TrendingUp className="w-4 h-4 text-teal-700" />
-                {chartMode === 'DAILY'
+                {effectiveChartMode === 'DAILY'
                   ? 'Tren Omzet & Untung Harian'
                   : 'Komparasi Performa Antar-Cabang'}
               </h2>
               <p className="text-xs text-slate-500">
-                {chartMode === 'DAILY'
+                {effectiveChartMode === 'DAILY'
                   ? 'Perkembangan omzet bersih vs estimasi untung kotor harian (maks 30 hari terakhir)'
                   : 'Perbandingan arus kas Online/WA, POS, dan HPP aktif antar cabang'}
               </p>
@@ -646,7 +718,7 @@ export function AnalyticsView({
             )}
           </div>
           <div className="h-72 w-full">
-            {chartMode === 'DAILY' ? (
+            {effectiveChartMode === 'DAILY' ? (
               dailyTrendData.length === 0 ? (
                 <div className="h-full flex items-center justify-center text-xs text-slate-500 bg-slate-50 rounded-lg border border-dashed border-slate-200">
                   Belum ada data transaksi pada periode terpilih untuk menampilkan grafik tren.
@@ -655,11 +727,17 @@ export function AnalyticsView({
                 <ResponsiveContainer width="100%" height="100%">
                   <AreaChart
                     data={dailyTrendData}
-                    margin={{ top: 8, right: 12, left: 12, bottom: 4 }}
+                    margin={{ top: 8, right: 8, left: 0, bottom: 4 }}
                   >
                     <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                    <XAxis dataKey="label" tick={{ fontSize: 11, fill: '#475569' }} />
+                    <XAxis
+                      dataKey="label"
+                      interval="preserveStartEnd"
+                      minTickGap={24}
+                      tick={{ fontSize: 11, fill: '#475569' }}
+                    />
                     <YAxis
+                      width={48}
                       tick={{ fontSize: 11, fill: '#475569' }}
                       tickFormatter={(v: number) =>
                         v >= 1_000_000
@@ -696,11 +774,17 @@ export function AnalyticsView({
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart
                   data={branchComparisonData}
-                  margin={{ top: 8, right: 12, left: 12, bottom: 4 }}
+                  margin={{ top: 8, right: 8, left: 0, bottom: 4 }}
                 >
                   <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                  <XAxis dataKey="name" tick={{ fontSize: 12, fill: '#475569' }} />
+                  <XAxis
+                    dataKey="name"
+                    interval="preserveStartEnd"
+                    minTickGap={16}
+                    tick={{ fontSize: 11, fill: '#475569' }}
+                  />
                   <YAxis
+                    width={48}
                     tick={{ fontSize: 11, fill: '#475569' }}
                     tickFormatter={(v: number) =>
                       v >= 1_000_000
@@ -870,26 +954,38 @@ export function AnalyticsView({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {fastMovingItems.map((item) => (
-                    <tr key={item.sku} className="hover:bg-slate-50">
-                      <td className="px-5 py-3">
-                        <div className="font-medium text-slate-900">{item.productName}</div>
-                        <div className="text-xs text-slate-500 font-mono">{item.sku}</div>
-                      </td>
-                      <td className="px-3 py-3 text-xs text-slate-600">
-                        {item.isPreorder ? 'Pre-Order' : 'Ready-Stock'}
-                      </td>
-                      <td className="px-3 py-3 text-right font-mono tabular-nums text-slate-900">
-                        {item.totalSold} pcs
-                      </td>
-                      <td className="px-3 py-3 text-right font-mono tabular-nums text-slate-700">
-                        {item.totalStock} pcs
-                      </td>
-                      <td className="px-5 py-3 text-right font-mono tabular-nums text-slate-900">
-                        {formatIDR(item.basePrice)}
+                  {fastMovingItems.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={5}
+                        className="px-5 py-8 text-center text-xs text-slate-500"
+                      >
+                        Belum ada produk aktif di katalog. Tambahkan produk pertama di menu{' '}
+                        <strong>Produk &amp; Stok</strong>.
                       </td>
                     </tr>
-                  ))}
+                  ) : (
+                    fastMovingItems.map((item) => (
+                      <tr key={item.sku} className="hover:bg-slate-50">
+                        <td className="px-5 py-3">
+                          <div className="font-medium text-slate-900">{item.productName}</div>
+                          <div className="text-xs text-slate-500 font-mono">{item.sku}</div>
+                        </td>
+                        <td className="px-3 py-3 text-xs text-slate-600">
+                          {item.isPreorder ? 'Pre-Order' : 'Ready-Stock'}
+                        </td>
+                        <td className="px-3 py-3 text-right font-mono tabular-nums text-slate-900">
+                          {item.totalSold} pcs
+                        </td>
+                        <td className="px-3 py-3 text-right font-mono tabular-nums text-slate-700">
+                          {item.totalStock} pcs
+                        </td>
+                        <td className="px-5 py-3 text-right font-mono tabular-nums text-slate-900">
+                          {formatIDR(item.basePrice)}
+                        </td>
+                      </tr>
+                    ))
+                  )}
                 </tbody>
               </table>
             )}

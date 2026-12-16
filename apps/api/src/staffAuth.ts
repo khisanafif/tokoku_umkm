@@ -85,7 +85,7 @@ export function normalizeWhatsapp(raw: string | undefined): string {
 
 export class StaffAuthStore {
   private accounts = new Map<string, StaffAccountRecord>();
-  private sessions = new Map<string, StaffSessionInfo>();
+  private sessions = new Map<string, StaffSessionInfo & { passwordFingerprint: string }>();
   private revokedTokens = new Set<string>();
   private claimed = false;
   private readonly env: NodeJS.ProcessEnv;
@@ -322,6 +322,25 @@ export class StaffAuthStore {
   /**
    * Allows an authenticated ADMIN to provision new ADMIN, KASIR, or RESTOCKER accounts.
    */
+  private getEnvAdminUsername(): string {
+    return normalizeUsername(this.env.ADMIN_USERNAME || '') || 'admin';
+  }
+
+  private getEnvKasirUsername(): string {
+    return normalizeUsername(this.env.KASIR_USERNAME || '') || 'kasir';
+  }
+
+  private getEnvRestockerUsername(): string {
+    return normalizeUsername(this.env.RESTOCKER_USERNAME || '') || 'restocker';
+  }
+
+  private isReservedEnvUsername(username: string): boolean {
+    if (this.hasEnvAdminConfigured() && username === this.getEnvAdminUsername()) return true;
+    if (this.hasEnvKasirConfigured() && username === this.getEnvKasirUsername()) return true;
+    if (this.hasEnvRestockerConfigured() && username === this.getEnvRestockerUsername()) return true;
+    return false;
+  }
+
   createStaffAccount(input: {
     username: string;
     password: string;
@@ -334,20 +353,21 @@ export class StaffAuthStore {
     if (username.length < 3 || username.length > 32) {
       throw new Error('Username minimal 3 karakter dan maksimal 32 karakter.');
     }
-    if (!input.password || input.password.length < 6) {
-      throw new Error('Password minimal 6 karakter.');
+    if (!input.password || input.password.length < 6 || input.password.length > 128) {
+      throw new Error('Password minimal 6 karakter dan maksimal 128 karakter.');
     }
-    if (this.accounts.has(username)) {
+    if (this.accounts.has(username) || this.isReservedEnvUsername(username)) {
       throw new Error(`Username "${username}" sudah digunakan.`);
     }
 
     const cred = hashPassword(input.password);
+    const trimmedBranch = input.branchId.trim();
     const rec: StaffAccountRecord = {
-      id: `stf-${input.role.toLowerCase()}-${Date.now()}`,
+      id: `stf-${input.role.toLowerCase()}-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
       username,
       fullName: (input.fullName.trim() || username).slice(0, 80),
       role: input.role,
-      branchId: input.role === 'ADMIN' ? 'ALL' : input.branchId || this.getDefaultBranchId(),
+      branchId: input.role === 'ADMIN' ? 'ALL' : trimmedBranch || this.getDefaultBranchId(),
       whatsappNumber: normalizeWhatsapp(input.whatsappNumber),
       status: 'ACTIVE',
       passwordSalt: cred.salt,
@@ -395,15 +415,17 @@ export class StaffAuthStore {
       passwordChanged = true;
     }
 
+    const trimmedFullName = patch.fullName?.trim();
+    const trimmedBranchId = patch.branchId?.trim();
     const updated: StaffAccountRecord = {
       ...found,
       status: patch.status ?? found.status,
-      fullName: patch.fullName ? patch.fullName.trim().slice(0, 80) : found.fullName,
+      fullName: trimmedFullName ? trimmedFullName.slice(0, 80) : found.fullName,
       branchId:
         found.role === 'ADMIN'
           ? 'ALL'
-          : patch.branchId
-            ? patch.branchId.trim()
+          : trimmedBranchId
+            ? trimmedBranchId
             : found.branchId,
       whatsappNumber:
         patch.whatsappNumber !== undefined
@@ -415,7 +437,7 @@ export class StaffAuthStore {
 
     this.accounts.set(found.username, updated);
 
-    if (updated.status === 'SUSPENDED' || passwordChanged) {
+    if (updated.status === 'SUSPENDED' || passwordChanged || updated.branchId !== found.branchId) {
       for (const [token, sess] of this.sessions.entries()) {
         if (sess.accountId === updated.id) {
           this.sessions.delete(token);
@@ -430,7 +452,7 @@ export class StaffAuthStore {
   listPublicAccounts(): PublicStaffAccount[] {
     const list = Array.from(this.accounts.values()).map((r) => this.toPublicAccount(r));
     if (this.hasEnvAdminConfigured()) {
-      const envAdminUser = normalizeUsername(this.env.ADMIN_USERNAME || 'admin');
+      const envAdminUser = this.getEnvAdminUsername();
       if (!list.some((a) => a.username === envAdminUser)) {
         list.unshift({
           id: 'env-admin',
@@ -445,7 +467,7 @@ export class StaffAuthStore {
       }
     }
     if (this.hasEnvKasirConfigured()) {
-      const envKasirUser = normalizeUsername(this.env.KASIR_USERNAME || 'kasir');
+      const envKasirUser = this.getEnvKasirUsername();
       if (!list.some((a) => a.username === envKasirUser)) {
         list.push({
           id: 'env-kasir',
@@ -460,7 +482,7 @@ export class StaffAuthStore {
       }
     }
     if (this.hasEnvRestockerConfigured()) {
-      const envRestockerUser = normalizeUsername(this.env.RESTOCKER_USERNAME || 'restocker');
+      const envRestockerUser = this.getEnvRestockerUsername();
       if (!list.some((a) => a.username === envRestockerUser)) {
         list.push({
           id: 'env-restocker',
@@ -483,7 +505,7 @@ export class StaffAuthStore {
 
     // 1. Environment-configured Admin always takes priority
     if (this.hasEnvAdminConfigured()) {
-      const envAdminUser = normalizeUsername(this.env.ADMIN_USERNAME || 'admin');
+      const envAdminUser = this.getEnvAdminUsername();
       if (
         safeComparePlain(username, envAdminUser) &&
         safeComparePlain(password, this.env.ADMIN_PASSWORD!.trim())
@@ -501,7 +523,7 @@ export class StaffAuthStore {
 
     // 2. Environment-configured Kasir takes priority over fallback hash
     if (this.hasEnvKasirConfigured()) {
-      const envKasirUser = normalizeUsername(this.env.KASIR_USERNAME || 'kasir');
+      const envKasirUser = this.getEnvKasirUsername();
       if (
         safeComparePlain(username, envKasirUser) &&
         safeComparePlain(password, this.env.KASIR_PASSWORD!.trim())
@@ -519,7 +541,7 @@ export class StaffAuthStore {
 
     // 3. Environment-configured Restocker
     if (this.hasEnvRestockerConfigured()) {
-      const envRestockerUser = normalizeUsername(this.env.RESTOCKER_USERNAME || 'restocker');
+      const envRestockerUser = this.getEnvRestockerUsername();
       if (
         safeComparePlain(username, envRestockerUser) &&
         safeComparePlain(password, this.env.RESTOCKER_PASSWORD!.trim())
@@ -564,7 +586,37 @@ export class StaffAuthStore {
         this.sessions.delete(token);
         return null;
       }
-      return cached;
+      if (!cached.accountId.startsWith('env-')) {
+        const record = this.accounts.get(cached.username);
+        if (
+          !record ||
+          record.status !== 'ACTIVE' ||
+          record.passwordHash.slice(0, 12) !== cached.passwordFingerprint
+        ) {
+          this.sessions.delete(token);
+          return null;
+        }
+        return {
+          token: cached.token,
+          accountId: record.id,
+          username: record.username,
+          fullName: record.fullName,
+          role: record.role,
+          branchId: record.branchId,
+          whatsappNumber: record.whatsappNumber,
+          expiresAt: cached.expiresAt,
+        };
+      }
+      return {
+        token: cached.token,
+        accountId: cached.accountId,
+        username: cached.username,
+        fullName: cached.fullName,
+        role: cached.role,
+        branchId: cached.role === 'ADMIN' ? 'ALL' : this.getDefaultBranchId(),
+        whatsappNumber: cached.whatsappNumber,
+        expiresAt: cached.expiresAt,
+      };
     }
 
     // Stateless HMAC-SHA256 verification for serverless cold starts (e.g., Vercel)
@@ -617,31 +669,39 @@ export class StaffAuthStore {
 
       if (Date.now() > parsed.exp) return null;
 
-      // Cross-check persisted account status & password fingerprint when account exists in store
+      let resolvedFullName = parsed.n;
+      let resolvedBranchId = parsed.b;
+      let resolvedWhatsapp = parsed.w;
+      const passwordFingerprint = typeof parsed.ph === 'string' ? parsed.ph : 'env';
+
+      // Always verify persisted account existence, active status & password fingerprint
       if (!parsed.aid.startsWith('env-')) {
         const record = this.accounts.get(parsed.u);
-        if (record) {
-          if (record.status !== 'ACTIVE') return null;
-          if (
-            typeof parsed.ph === 'string' &&
-            record.passwordHash.slice(0, 12) !== parsed.ph
-          ) {
-            return null;
-          }
+        if (!record || record.status !== 'ACTIVE') return null;
+        if (
+          typeof parsed.ph === 'string' &&
+          record.passwordHash.slice(0, 12) !== parsed.ph
+        ) {
+          return null;
         }
+        resolvedFullName = record.fullName;
+        resolvedBranchId = record.branchId;
+        resolvedWhatsapp = record.whatsappNumber;
+      } else if (parsed.r !== 'ADMIN') {
+        resolvedBranchId = this.getDefaultBranchId();
       }
 
       const session: StaffSessionInfo = {
         token,
         accountId: parsed.aid,
         username: parsed.u,
-        fullName: parsed.n,
+        fullName: resolvedFullName,
         role: parsed.r,
-        branchId: parsed.b,
-        whatsappNumber: parsed.w,
+        branchId: resolvedBranchId,
+        whatsappNumber: resolvedWhatsapp,
         expiresAt: parsed.exp,
       };
-      this.sessions.set(token, session);
+      this.sessions.set(token, { ...session, passwordFingerprint });
       return session;
     } catch {
       return null;
@@ -649,11 +709,15 @@ export class StaffAuthStore {
   }
 
   revokeToken(token: string | null | undefined): void {
-    if (token) {
+    if (!token) return;
+    // Prevent unauthenticated logout-flooding with arbitrary bogus strings
+    if (!this.verifyBearerToken(token)) {
       this.sessions.delete(token);
-      this.revokedTokens.add(token);
-      this.flush();
+      return;
     }
+    this.sessions.delete(token);
+    this.revokedTokens.add(token);
+    this.flush();
   }
 
   private issueSession(
@@ -683,7 +747,7 @@ export class StaffAuthStore {
       token,
       expiresAt,
     };
-    this.sessions.set(token, session);
+    this.sessions.set(token, { ...session, passwordFingerprint });
     return session;
   }
 

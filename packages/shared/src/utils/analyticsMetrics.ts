@@ -185,12 +185,32 @@ export function computeDailySalesTrend(orders: OrderItemRecord[]): DailySalesTre
   for (const o of activeOrders) {
     const parsed = new Date(o.createdAt);
     if (Number.isNaN(parsed.getTime())) continue;
+    const isPoFulfilled =
+      o.poRevenueRecognized === true ||
+      o.status === OrderStatus.SHIPPED ||
+      o.status === OrderStatus.COMPLETED;
+    const hasReadyItems = o.items.some((i) => !i.isPreorder);
+    const hasPoItems = o.items.some((i) => Boolean(i.isPreorder));
+    const isPurePo = o.orderType === OrderType.PRE_ORDER && !hasReadyItems;
+
+    // Exclude unshipped pure Pre-Orders (unearned liability 2103, not yet recognized sales)
+    if (isPurePo && !isPoFulfilled) continue;
+
+    let orderNetRev: DecimalStr;
+    if (hasReadyItems && hasPoItems && !isPoFulfilled) {
+      const readySub = decSum(o.items.filter((i) => !i.isPreorder).map((i) => i.lineSubtotal));
+      const disc = o.discountTotal ?? '0.00';
+      const discOnReady = decCompare(disc, readySub) > 0 ? readySub : disc;
+      orderNetRev = decSub(readySub, discOnReady);
+    } else {
+      orderNetRev = decSub(o.itemsSubtotal, o.discountTotal ?? '0.00');
+    }
+    const safeRev = decCompare(orderNetRev, '0.00') > 0 ? orderNetRev : '0.00';
+
     const y = parsed.getFullYear();
     const m = String(parsed.getMonth() + 1).padStart(2, '0');
     const d = String(parsed.getDate()).padStart(2, '0');
     const key = `${y}-${m}-${d}`;
-    const orderNetRev = decSub(o.itemsSubtotal, o.discountTotal ?? '0.00');
-    const safeRev = decCompare(orderNetRev, '0.00') > 0 ? orderNetRev : '0.00';
 
     const cur = byDay.get(key) ?? {
       rev: '0.00',
@@ -301,7 +321,13 @@ export function computeProductProfitability(
   >();
 
   for (const o of activeOrders) {
+    const isPoFulfilled =
+      o.poRevenueRecognized === true ||
+      o.status === OrderStatus.SHIPPED ||
+      o.status === OrderStatus.COMPLETED;
     for (const item of o.items) {
+      const isPoLine = o.orderType === OrderType.PRE_ORDER || Boolean(item.isPreorder);
+      if (isPoLine && !isPoFulfilled) continue;
       const existing = byVariant.get(item.variantId);
       const variant = variants.find((v) => v.id === item.variantId);
       const entry = existing ?? {
@@ -373,7 +399,8 @@ export function computeBranchComparison(
 
 function escapeCsvCell(value: string | number): string {
   const raw = String(value);
-  const safe = /^[=+\-@]/.test(raw) ? `'${raw}` : raw;
+  const isPureNumeric = /^-?\d+(\.\d+)?$/.test(raw);
+  const safe = !isPureNumeric && /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
   if (safe.includes(',') || safe.includes('"') || safe.includes('\n') || safe.includes('\r')) {
     return `"${safe.replace(/"/g, '""')}"`;
   }

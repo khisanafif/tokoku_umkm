@@ -52,6 +52,7 @@ export interface StoreSettings {
   qrisImageUrl?: string;
   onlinePaymentVerification?: OnlinePaymentVerificationMode;
   simpleMode?: boolean;
+  demoCleared?: boolean;
   taxEnabled: boolean;
   taxName: string;
   taxRatePercent: DecimalStr;
@@ -186,6 +187,7 @@ export interface OrderItemRecord {
   awbNumber?: string;
   itemsSubtotal: DecimalStr;
   discountTotal: DecimalStr;
+  voucherCode?: string;
   taxTotal: DecimalStr;
   shippingCost: DecimalStr;
   gatewayAdminFee: DecimalStr;
@@ -197,6 +199,17 @@ export interface OrderItemRecord {
   payments: PaymentSplit[];
   offlineQueued?: boolean;
   offlineClientTxId?: string;
+  posShiftId?: string;
+  createdAt: string;
+}
+
+export interface PosShiftCashMovement {
+  id: string;
+  type: 'CASH_IN' | 'CASH_OUT' | 'BANK_DROP';
+  amount: DecimalStr;
+  category: string;
+  notes: string;
+  recordedBy: string;
   createdAt: string;
 }
 
@@ -213,6 +226,7 @@ export interface PosShiftItem {
   actualClosingCash?: DecimalStr;
   cashVariance?: DecimalStr;
   transactionCount: number;
+  cashMovements?: PosShiftCashMovement[];
   openedAt: string;
   closedAt?: string;
 }
@@ -248,6 +262,7 @@ export interface JournalEntryItem {
   description: string;
   referenceType: string;
   referenceId: string;
+  expenseCategory?: string;
   status: JournalStatus;
   reversalOfId?: string;
   totalDebit: DecimalStr;
@@ -313,4 +328,34 @@ export interface CartItem {
   variantId: string;
   qty: number;
   tierType: PriceTierType;
+}
+
+export type VoucherDiscountType = 'PERCENT' | 'FIXED';
+
+export interface VoucherItem {
+  id: string;
+  code: string;
+  name: string;
+  discountType: VoucherDiscountType;
+  discountValue: DecimalStr;
+  maxDiscountAmount?: DecimalStr;
+  minOrderAmount: DecimalStr;
+  maxUsageCount?: number;
+  usedCount: number;
+  expiresAt?: string;
+  isActive: boolean;
+  createdAt: string;
+}
+
+export interface CustomerRecord {
+  id: string;
+  name: string;
+  whatsapp: string;
+  email?: string;
+  tier: PriceTierType;
+  notes: string;
+  orderCount: number;
+  totalSpent: DecimalStr;
+  lastOrderAt?: string;
+  createdAt: string;
 }

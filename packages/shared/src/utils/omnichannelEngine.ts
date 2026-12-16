@@ -42,9 +42,16 @@ import type {
   JournalLineItem,
   OrderItemRecord,
   PoPaymentPolicy,
+  PosShiftCashMovement,
   ProductVariantItem,
   StoreSettings,
+  VoucherItem,
 } from '../types/omnichannel';
+
+function sanitizeBranchTag(branchId: string): string {
+  const cleaned = branchId.replace(/^br[-_]?/i, '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+  return (cleaned || branchId.replace(/[^a-zA-Z0-9]/g, '').toUpperCase() || 'MAIN').slice(0, 6);
+}
 
 export const DEFAULT_STORE_SETTINGS: StoreSettings = {
   storeName: 'Tokoku UMKM',
@@ -129,10 +136,12 @@ export function calculateHaversineKm(
   const toRad = (deg: number) => (deg * Math.PI) / 180;
   const dLat = toRad(lat2 - lat1);
   const dLon = toRad(lon2 - lon1);
-  const a =
+  const a = Math.min(
+    1,
     Math.sin(dLat / 2) ** 2 +
-    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
-  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+      Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2
+  );
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0, 1 - a)));
   return Math.round(R * c * 10) / 10;
 }
 
@@ -452,9 +461,10 @@ export function calculateWeightedAverageCost(
   incomingQty: number,
   incomingUnitCost: DecimalStr
 ): DecimalStr {
+  if (currentQty <= 0) return incomingUnitCost;
   const newTotalQty = currentQty + incomingQty;
   if (newTotalQty <= 0) return incomingUnitCost;
-  const currentVal = decMulInt(currentWeightedAvgCost, Math.max(0, currentQty));
+  const currentVal = decMulInt(currentWeightedAvgCost, currentQty);
   const incomingVal = decMulInt(incomingUnitCost, incomingQty);
   return decDivInt(decAdd(currentVal, incomingVal), newTotalQty);
 }
@@ -482,6 +492,9 @@ export function canTransitionOrderStatus(from: OrderStatus, to: OrderStatus): bo
 // ============================================================================
 
 export function calculateGatewayFee(method: PaymentMethod, amount: DecimalStr): DecimalStr {
+  if (decCompare(amount, '0.00') <= 0) {
+    return '0.00';
+  }
   switch (method) {
     case PaymentMethod.CASH:
     case PaymentMethod.COD:
@@ -508,7 +521,7 @@ export function generateDoubleEntryJournalForOrder(
   taxName = 'PPN',
   taxRatePercent?: DecimalStr
 ): JournalEntryItem {
-  const journalNumber = `JRN-${order.branchId.slice(0, 4).toUpperCase()}-${String(journalSequence).padStart(4, '0')}`;
+  const journalNumber = `JRN-${sanitizeBranchTag(order.branchId)}-${String(journalSequence).padStart(4, '0')}`;
   const lines: JournalLineItem[] = [];
   const hasCashPayment = order.payments.some(
     (p) => p.method === PaymentMethod.CASH && decCompare(p.amount, '0.00') > 0
@@ -803,7 +816,7 @@ export function generateInventoryAdjustmentJournal(params: {
 }): JournalEntryItem {
   const absQty = Math.abs(params.qtyDelta);
   const amount = decMulInt(params.unitCost, absQty);
-  const journalNumber = `JRN-${params.branchId.slice(0, 4).toUpperCase()}-ADJ-${String(params.journalSequence).padStart(4, '0')}`;
+  const journalNumber = `JRN-${sanitizeBranchTag(params.branchId)}-ADJ-${String(params.journalSequence).padStart(4, '0')}`;
 
   const lines: JournalLineItem[] =
     params.qtyDelta >= 0
@@ -871,9 +884,18 @@ export function generatePaymentSettlementJournal(params: {
   gatewayFee: DecimalStr;
   journalSequence: number;
   isPreorderDeposit: boolean;
+  receivableCreditAmount?: DecimalStr;
 }): JournalEntryItem {
-  const { order, amountSettled, paymentMethod, gatewayFee, journalSequence, isPreorderDeposit } = params;
-  const journalNumber = `JRN-${order.branchId.slice(0, 4).toUpperCase()}-PAY-${String(journalSequence).padStart(4, '0')}`;
+  const {
+    order,
+    amountSettled,
+    paymentMethod,
+    gatewayFee,
+    journalSequence,
+    isPreorderDeposit,
+    receivableCreditAmount,
+  } = params;
+  const journalNumber = `JRN-${sanitizeBranchTag(order.branchId)}-PAY-${String(journalSequence).padStart(4, '0')}`;
   const isCash = paymentMethod === PaymentMethod.CASH || paymentMethod === PaymentMethod.COD;
   const cashCode = isCash ? '1101' : '1102';
   const cashName = isCash ? 'Kas Laci Cabang / Kurir COD' : 'Bank / Payment Gateway';
@@ -910,18 +932,46 @@ export function generatePaymentSettlementJournal(params: {
     });
   }
 
-  lines.push({
-    accountCode: isPreorderDeposit ? '2103' : '1103',
-    accountName: isPreorderDeposit
-      ? 'Pendapatan Diterima Dimuka (Pre-Order)'
-      : 'Piutang Pelanggan / COD',
-    accountType: isPreorderDeposit ? AccountType.LIABILITY : AccountType.ASSET,
-    debit: '0.00',
-    credit: amountSettled,
-    memo: isPreorderDeposit
-      ? `Pelunasan sisa Pre-Order ${order.orderCode}`
-      : `Pelunasan piutang COD/transfer ${order.orderCode}`,
-  });
+  const splitReceivable =
+    isPreorderDeposit &&
+    receivableCreditAmount &&
+    decCompare(receivableCreditAmount, '0.00') > 0 &&
+    decCompare(receivableCreditAmount, amountSettled) < 0
+      ? receivableCreditAmount
+      : undefined;
+
+  if (splitReceivable) {
+    const depositRemainder = decSub(amountSettled, splitReceivable);
+    lines.push({
+      accountCode: '1103',
+      accountName: 'Piutang Pelanggan / COD',
+      accountType: AccountType.ASSET,
+      debit: '0.00',
+      credit: splitReceivable,
+      memo: `Pelunasan piutang terkait Pre-Order ${order.orderCode}`,
+    });
+    lines.push({
+      accountCode: '2103',
+      accountName: 'Pendapatan Diterima Dimuka (Pre-Order)',
+      accountType: AccountType.LIABILITY,
+      debit: '0.00',
+      credit: depositRemainder,
+      memo: `Pelunasan sisa Pre-Order ${order.orderCode}`,
+    });
+  } else {
+    lines.push({
+      accountCode: isPreorderDeposit ? '2103' : '1103',
+      accountName: isPreorderDeposit
+        ? 'Pendapatan Diterima Dimuka (Pre-Order)'
+        : 'Piutang Pelanggan / COD',
+      accountType: isPreorderDeposit ? AccountType.LIABILITY : AccountType.ASSET,
+      debit: '0.00',
+      credit: amountSettled,
+      memo: isPreorderDeposit
+        ? `Pelunasan sisa Pre-Order ${order.orderCode}`
+        : `Pelunasan piutang COD/transfer ${order.orderCode}`,
+    });
+  }
 
   const totalDebit = decSum(lines.map((l) => l.debit));
   const totalCredit = decSum(lines.map((l) => l.credit));
@@ -960,7 +1010,7 @@ export function generatePreorderFulfillmentJournal(params: {
   taxRatePercent?: DecimalStr;
 }): JournalEntryItem {
   const { order, poCogsTotal, journalSequence, taxName = 'PPN', taxRatePercent } = params;
-  const journalNumber = `JRN-${order.branchId.slice(0, 4).toUpperCase()}-PO-${String(journalSequence).padStart(4, '0')}`;
+  const journalNumber = `JRN-${sanitizeBranchTag(order.branchId)}-PO-${String(journalSequence).padStart(4, '0')}`;
   const lines: JournalLineItem[] = [];
 
   const isPurePreOrder = order.orderType === OrderType.PRE_ORDER && order.items.every((i) => i.isPreorder);
@@ -1010,16 +1060,23 @@ export function generatePreorderFulfillmentJournal(params: {
       });
     }
   } else {
-    // Mixed cart: only reclassify the PO items' subtotal from 2103 -> 4101
+    // Mixed cart: reclassify net PO items subtotal (after proportional PO discount) from 2103 -> 4101
+    const readySubtotal = decSum(
+      order.items.filter((i) => !i.isPreorder).map((i) => i.lineSubtotal)
+    );
     const poSubtotal = decSum(
       order.items.filter((i) => Boolean(i.isPreorder)).map((i) => i.lineSubtotal)
     );
-    if (decCompare(poSubtotal, '0.00') > 0) {
+    const discountOnReady =
+      decCompare(order.discountTotal, readySubtotal) > 0 ? readySubtotal : order.discountTotal;
+    const discountOnPreorder = decSub(order.discountTotal, discountOnReady);
+    const netPoRevenue = decSub(poSubtotal, discountOnPreorder);
+    if (decCompare(netPoRevenue, '0.00') > 0) {
       lines.push({
         accountCode: '2103',
         accountName: 'Pendapatan Diterima Dimuka (Pre-Order)',
         accountType: AccountType.LIABILITY,
-        debit: poSubtotal,
+        debit: netPoRevenue,
         credit: '0.00',
         memo: `Realisasi item PO pada pesanan ${order.orderCode}`,
       });
@@ -1028,7 +1085,7 @@ export function generatePreorderFulfillmentJournal(params: {
         accountName: 'Pendapatan Penjualan',
         accountType: AccountType.REVENUE,
         debit: '0.00',
-        credit: poSubtotal,
+        credit: netPoRevenue,
         memo: `Pengakuan pendapatan item PO ${order.orderCode}`,
       });
     }
@@ -1187,7 +1244,9 @@ export function renderWhatsAppTemplate(
       order.deliveryMethod === 'COD' && decCompare(order.remainingBalance, '0.00') > 0
         ? `COD / Ketemuan — Bayar di tempat (${formatIDR(order.remainingBalance)})`
         : decCompare(order.remainingBalance, '0.00') > 0
-          ? `DP LUNAS (${formatIDR(order.paidAmount)} / Sisa ${formatIDR(order.remainingBalance)})`
+          ? decCompare(order.paidAmount, '0.00') <= 0
+            ? `MENUNGGU PEMBAYARAN (${formatIDR(order.remainingBalance)})`
+            : `DP LUNAS (${formatIDR(order.paidAmount)} / Sisa ${formatIDR(order.remainingBalance)})`
           : 'LUNAS',
     items_list: itemsFormatted,
     items_total: formatIDR(order.itemsSubtotal),
@@ -1202,6 +1261,179 @@ export function renderWhatsAppTemplate(
   };
 
   return templateBody.replace(/\{\{([a-z0-9_]+)\}\}/gi, (_, key: string) => {
-    return vars[key] ?? `{{${key}}}`;
+    return vars[key.toLowerCase()] ?? `{{${key}}}`;
   });
+}
+
+// ============================================================================
+// 9. VOUCHER / PROMO CALCULATOR
+// ============================================================================
+
+export interface VoucherDiscountResult {
+  valid: boolean;
+  discountAmount: DecimalStr;
+  error?: string;
+}
+
+export function calculateVoucherDiscount(
+  voucher: VoucherItem,
+  itemsSubtotal: DecimalStr,
+  now: Date = new Date()
+): VoucherDiscountResult {
+  if (!voucher.isActive) {
+    return { valid: false, discountAmount: '0.00', error: `Voucher ${voucher.code} sudah tidak aktif.` };
+  }
+  if (voucher.expiresAt) {
+    const expiryDate = new Date(
+      voucher.expiresAt.length <= 10 ? `${voucher.expiresAt}T23:59:59.999Z` : voucher.expiresAt
+    );
+    if (!Number.isNaN(expiryDate.getTime()) && now.getTime() > expiryDate.getTime()) {
+      return {
+        valid: false,
+        discountAmount: '0.00',
+        error: `Voucher ${voucher.code} sudah kedaluwarsa.`,
+      };
+    }
+  }
+  if (
+    voucher.maxUsageCount !== undefined &&
+    voucher.maxUsageCount > 0 &&
+    voucher.usedCount >= voucher.maxUsageCount
+  ) {
+    return {
+      valid: false,
+      discountAmount: '0.00',
+      error: `Kuota pemakaian voucher ${voucher.code} sudah habis.`,
+    };
+  }
+  if (decCompare(itemsSubtotal, voucher.minOrderAmount) < 0) {
+    return {
+      valid: false,
+      discountAmount: '0.00',
+      error: `Minimal belanja ${formatIDR(voucher.minOrderAmount)} untuk memakai voucher ${voucher.code}.`,
+    };
+  }
+
+  let discount: DecimalStr = '0.00';
+  if (voucher.discountType === 'PERCENT') {
+    discount = decPercent(itemsSubtotal, voucher.discountValue);
+    if (
+      voucher.maxDiscountAmount &&
+      decCompare(voucher.maxDiscountAmount, '0.00') > 0 &&
+      decCompare(discount, voucher.maxDiscountAmount) > 0
+    ) {
+      discount = voucher.maxDiscountAmount;
+    }
+  } else {
+    discount = voucher.discountValue;
+  }
+
+  if (decCompare(discount, itemsSubtotal) > 0) {
+    discount = itemsSubtotal;
+  }
+  if (decCompare(discount, '0.00') <= 0) {
+    return { valid: false, discountAmount: '0.00', error: 'Nominal potongan voucher adalah Rp 0.' };
+  }
+  return { valid: true, discountAmount: discount };
+}
+
+// ============================================================================
+// 10. POS SHIFT CASH MOVEMENT GL GENERATOR
+// ============================================================================
+
+export function generateShiftCashMovementJournal(params: {
+  branchId: string;
+  branchName: string;
+  shiftCode: string;
+  movement: PosShiftCashMovement;
+  journalSequence: number;
+}): JournalEntryItem {
+  const { branchId, branchName, shiftCode, movement, journalSequence } = params;
+  const journalNumber = `JRN-${sanitizeBranchTag(branchId)}-KAS-${String(journalSequence).padStart(4, '0')}`;
+  const amount = movement.amount;
+
+  let lines: JournalLineItem[];
+  let referenceType: string;
+  let description: string;
+
+  if (movement.type === 'CASH_IN') {
+    referenceType = 'SHIFT_CASH_IN';
+    description = `Kas Masuk Shift ${shiftCode} [${movement.category}]: ${movement.notes}`;
+    lines = [
+      {
+        accountCode: '1101',
+        accountName: 'Kas Laci Cabang (POS)',
+        accountType: AccountType.ASSET,
+        debit: amount,
+        credit: '0.00',
+        memo: `Tambahan kas laci (${movement.category}): ${movement.notes}`,
+      },
+      {
+        accountCode: '3101',
+        accountName: 'Modal / Kas Masuk Operasional',
+        accountType: AccountType.EQUITY,
+        debit: '0.00',
+        credit: amount,
+        memo: `Sumber kas masuk shift ${shiftCode}`,
+      },
+    ];
+  } else if (movement.type === 'BANK_DROP') {
+    referenceType = 'SHIFT_BANK_DROP';
+    description = `Setoran Kas Shift ${shiftCode} [${movement.category}]: ${movement.notes}`;
+    lines = [
+      {
+        accountCode: '1102',
+        accountName: 'Piutang Payment Gateway / Bank',
+        accountType: AccountType.ASSET,
+        debit: amount,
+        credit: '0.00',
+        memo: `Setoran kas dari laci (${movement.category}): ${movement.notes}`,
+      },
+      {
+        accountCode: '1101',
+        accountName: 'Kas Laci Cabang (POS)',
+        accountType: AccountType.ASSET,
+        debit: '0.00',
+        credit: amount,
+        memo: `Pengambilan kas laci shift ${shiftCode} untuk setor`,
+      },
+    ];
+  } else {
+    referenceType = 'OPERATING_EXPENSE';
+    description = `Pengeluaran Operasional [${movement.category}]: ${movement.notes}`;
+    lines = [
+      {
+        accountCode: '6101',
+        accountName: `Beban Operasional (${movement.category})`,
+        accountType: AccountType.EXPENSE,
+        debit: amount,
+        credit: '0.00',
+        memo: `Kas keluar shift ${shiftCode}: ${movement.notes}`,
+      },
+      {
+        accountCode: '1101',
+        accountName: 'Kas Laci Cabang (POS)',
+        accountType: AccountType.ASSET,
+        debit: '0.00',
+        credit: amount,
+        memo: `Pengeluaran tunai laci kasir (${movement.category})`,
+      },
+    ];
+  }
+
+  return {
+    id: `jrn-kas-${Date.now()}-${journalSequence}`,
+    journalNumber,
+    branchId,
+    branchName,
+    entryDate: movement.createdAt,
+    description,
+    referenceType,
+    referenceId: shiftCode,
+    expenseCategory: movement.type === 'CASH_OUT' ? movement.category : undefined,
+    status: JournalStatus.POSTED,
+    totalDebit: amount,
+    totalCredit: amount,
+    lines,
+  };
 }

@@ -15,6 +15,7 @@ import {
   Settings,
   ShoppingBag,
   Store,
+  Tag,
   User as UserIcon,
   X,
 } from 'lucide-react';
@@ -37,7 +38,7 @@ import {
   persistTemplateToFirestore,
   signOutUser,
 } from './lib/firebase';
-import type { OfflinePosQueueRecord } from './lib/posDb';
+import { posDb, type OfflinePosQueueRecord } from './lib/posDb';
 import { apiUrl } from './lib/apiClient';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import {
@@ -81,6 +82,9 @@ const IntegrationsSchemaView = lazy(() =>
 const StoreSettingsView = lazy(() =>
   import('./components/StoreSettingsView').then((m) => ({ default: m.StoreSettingsView }))
 );
+const PromoCustomersView = lazy(() =>
+  import('./components/PromoCustomersView').then((m) => ({ default: m.PromoCustomersView }))
+);
 
 function ViewLoadingFallback() {
   return (
@@ -94,6 +98,7 @@ import type {
   AuditLogItem,
   BranchItem,
   BranchStockItem,
+  CustomerRecord,
   DeliveryMethod,
   EnabledPaymentMethodsConfig,
   EnabledPriceTiersConfig,
@@ -105,12 +110,15 @@ import type {
   StockInquiryItem,
   StockMovementItem,
   StoreSettings,
+  VoucherDiscountType,
+  VoucherItem,
 } from '@tokoku/shared/types';
 
 type AdminNavSection =
   | 'analytics'
   | 'inventory'
   | 'whatsapp'
+  | 'promo'
   | 'accounting'
   | 'settings'
   | 'integrations'
@@ -122,10 +130,11 @@ const ADMIN_NAV_ITEMS: Array<{
   breadcrumb: string;
   icon: React.ComponentType<{ className?: string }>;
 }> = [
-  { id: 'analytics', label: 'Ringkasan', breadcrumb: 'Ringkasan Bisnis', icon: BarChart3 },
+  { id: 'analytics', label: 'Beranda Toko', breadcrumb: 'Ringkasan Bisnis', icon: BarChart3 },
   { id: 'pos', label: 'Kasir (POS)', breadcrumb: 'Kasir Fisik', icon: MonitorSmartphone },
   { id: 'whatsapp', label: 'Pesanan & WA', breadcrumb: 'Pesanan, Pelunasan & WA', icon: MessageSquare },
   { id: 'inventory', label: 'Produk & Stok', breadcrumb: 'Produk, Stok & Cabang', icon: Boxes },
+  { id: 'promo', label: 'Pelanggan & Promo', breadcrumb: 'Voucher Promo & Buku Pelanggan', icon: Tag },
   { id: 'accounting', label: 'Keuangan & Staf', breadcrumb: 'Laporan Keuangan & Akun Staf', icon: BookOpen },
   { id: 'settings', label: 'Pengaturan Toko', breadcrumb: 'Pengaturan Toko & UMKM', icon: Settings },
   {
@@ -251,6 +260,12 @@ export default function App() {
   const [templates, setTemplates] = useState<MessageTemplateItem[]>(SEED_TEMPLATES);
   const [inquiries, setInquiries] = useState<StockInquiryItem[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
+  const [vouchers, setVouchers] = useState<VoucherItem[]>([]);
+  const [customers, setCustomers] = useState<CustomerRecord[]>([]);
+  const [storageStatus, setStorageStatus] = useState<{ driver: string; durable: boolean }>({
+    driver: 'unknown',
+    durable: true,
+  });
   const [syncingData, setSyncingData] = useState(false);
   const [syncWarning, setSyncWarning] = useState<string | null>(null);
   const guestSessionOrderIdsRef = useRef<Set<string>>(new Set());
@@ -337,7 +352,8 @@ export default function App() {
         if (!token && email) {
           params.set('customerEmail', email);
         }
-        const url = apiUrl(params.toString() ? `/api/bootstrap?${params.toString()}` : '/api/bootstrap');
+        params.set('_t', String(Date.now()));
+        const url = apiUrl(`/api/bootstrap?${params.toString()}`);
         const headers: Record<string, string> = {};
         if (token) headers.Authorization = `Bearer ${token}`;
 
@@ -372,6 +388,14 @@ export default function App() {
         if (Array.isArray(data.templates)) setTemplates(data.templates);
         if (Array.isArray(data.inquiries)) setInquiries(data.inquiries);
         if (Array.isArray(data.auditLogs)) setAuditLogs(data.auditLogs);
+        if (Array.isArray(data.vouchers)) setVouchers(data.vouchers);
+        if (Array.isArray(data.customers)) setCustomers(data.customers);
+        if (data.storageStatus && typeof data.storageStatus.durable === 'boolean') {
+          setStorageStatus({
+            driver: String(data.storageStatus.driver ?? 'unknown'),
+            durable: Boolean(data.storageStatus.durable),
+          });
+        }
 
         // Always refresh public offline cache (sanitized, never stores HPP/FIFO/staff secrets)
         // so Admin resets/edits immediately overwrite any older cached demo catalog.
@@ -485,6 +509,9 @@ export default function App() {
     setStaffSession(null);
     setAdminPreviewStorefront(false);
     setMobileAdminNavOpen(false);
+    setSelectedBranchId('ALL');
+    setAdminNav('analytics');
+    setAuthError(null);
     navigatePath('/staff');
     if (token) {
       try {
@@ -520,7 +547,7 @@ export default function App() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       throw new Error(data.error || 'Checkout gagal diproses di server.');
     }
@@ -543,6 +570,7 @@ export default function App() {
     manualShippingCost?: string;
     shippingNote?: string;
     discountTotal?: string;
+    voucherCode?: string;
     items: Array<{ variantId: string; qty: number; tierType?: PriceTierType }>;
     payments: Array<{ method: PaymentMethod; amount: string; idempotencyKey?: string }>;
     createdAt?: string;
@@ -552,7 +580,7 @@ export default function App() {
       headers: staffHeaders(),
       body: JSON.stringify(payload),
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       throw new Error(data.error || 'Transaksi POS gagal disimpan ke server.');
     }
@@ -570,35 +598,50 @@ export default function App() {
       method: 'POST',
       headers: staffHeaders(),
       body: JSON.stringify({
-        transactions: records.map((rec) => ({
-          branchId: rec.branchId,
-          posShiftId: shiftId,
-          offlineClientTxId: rec.offlineClientTxId,
-          customerName: rec.payload.customerName,
-          customerWhatsapp: rec.payload.customerWhatsapp,
-          buyerNote: rec.payload.buyerNote,
-          deliveryMethod: rec.payload.deliveryMethod,
-          manualShippingCost:
-            rec.payload.deliveryMethod === 'STORE_COURIER'
-              ? rec.payload.shippingCost
-              : undefined,
-          shippingNote: rec.payload.shippingNote,
-          discountTotal: rec.payload.discountTotal,
-          items: rec.payload.items.map((item) => ({
-            variantId: item.variantId,
-            qty: item.qty,
-            tierType: rec.priceTier,
-          })),
-          payments: rec.payload.payments.map((p) => ({
-            method: p.method,
-            amount: p.amount,
-            idempotencyKey: p.idempotencyKey,
-          })),
-          createdAt: rec.payload.createdAt,
-        })),
+        transactions: records.map((rec) => {
+          const rawName = rec.payload.customerName?.trim();
+          const cleanName =
+            rawName &&
+            rawName.toLowerCase() !== 'pelanggan walk-in pos' &&
+            rawName.toLowerCase() !== 'pelanggan walk-in'
+              ? rawName
+              : undefined;
+          const rawWa = rec.payload.customerWhatsapp?.trim();
+          const cleanWa = rawWa && rawWa !== '-' ? rawWa : undefined;
+          const voucherCode = rec.voucherCode ?? rec.payload.voucherCode;
+          const discountTotal =
+            rec.manualDiscountTotal ?? (voucherCode ? undefined : rec.payload.discountTotal);
+          return {
+            branchId: rec.branchId,
+            posShiftId: shiftId,
+            offlineClientTxId: rec.offlineClientTxId,
+            customerName: cleanName,
+            customerWhatsapp: cleanWa,
+            buyerNote: rec.payload.buyerNote,
+            deliveryMethod: rec.payload.deliveryMethod,
+            manualShippingCost:
+              rec.payload.deliveryMethod === 'STORE_COURIER'
+                ? rec.payload.shippingCost
+                : undefined,
+            shippingNote: rec.payload.shippingNote,
+            discountTotal,
+            voucherCode,
+            items: rec.payload.items.map((item) => ({
+              variantId: item.variantId,
+              qty: item.qty,
+              tierType: rec.priceTier,
+            })),
+            payments: rec.payload.payments.map((p) => ({
+              method: p.method,
+              amount: p.amount,
+              idempotencyKey: p.idempotencyKey,
+            })),
+            createdAt: rec.payload.createdAt,
+          };
+        }),
       }),
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       throw new Error(data.error || 'Sinkronisasi antrean offline gagal.');
     }
@@ -632,6 +675,16 @@ export default function App() {
     await refreshBootstrap();
   };
 
+  // Escape key dismissal for Mobile Admin Drawer
+  useEffect(() => {
+    if (!mobileAdminNavOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileAdminNavOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mobileAdminNavOpen]);
+
   const handleCloseShift = async (
     shiftId: string,
     actualClosingCash: string
@@ -651,6 +704,122 @@ export default function App() {
     await refreshBootstrap();
   };
 
+  const handleRecordShiftCashMovement = async (
+    shiftId: string,
+    payload: {
+      type: 'CASH_IN' | 'CASH_OUT' | 'BANK_DROP';
+      amount: string;
+      category: string;
+      notes: string;
+    }
+  ): Promise<void> => {
+    assertStaffToken();
+    const res = await fetch(
+      apiUrl(`/api/pos/shifts/${encodeURIComponent(shiftId)}/cash-movement`),
+      {
+        method: 'POST',
+        headers: staffHeaders(),
+        body: JSON.stringify(payload),
+      }
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || 'Gagal mencatat mutasi kas shift.');
+    }
+    if (data.journal) void persistJournalToFirestore(data.journal).catch(() => {});
+    await refreshBootstrap();
+  };
+
+  const handleCreateVoucher = async (payload: {
+    code: string;
+    name: string;
+    discountType: VoucherDiscountType;
+    discountValue: string;
+    maxDiscountAmount?: string;
+    minOrderAmount?: string;
+    maxUsageCount?: number;
+    expiresAt?: string;
+  }): Promise<void> => {
+    assertStaffToken();
+    const res = await fetch(apiUrl('/api/vouchers'), {
+      method: 'POST',
+      headers: staffHeaders(),
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || 'Gagal membuat voucher promo.');
+    }
+    await refreshBootstrap();
+  };
+
+  const handleUpdateVoucher = async (
+    voucherId: string,
+    patch: { isActive?: boolean; name?: string }
+  ): Promise<void> => {
+    assertStaffToken();
+    const res = await fetch(apiUrl(`/api/vouchers/${encodeURIComponent(voucherId)}`), {
+      method: 'PATCH',
+      headers: staffHeaders(),
+      body: JSON.stringify(patch),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || 'Gagal memperbarui voucher.');
+    }
+    await refreshBootstrap();
+  };
+
+  const handleDeleteVoucher = async (voucherId: string): Promise<void> => {
+    assertStaffToken();
+    const res = await fetch(apiUrl(`/api/vouchers/${encodeURIComponent(voucherId)}`), {
+      method: 'DELETE',
+      headers: staffHeaders(),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || 'Gagal menghapus voucher.');
+    }
+    await refreshBootstrap();
+  };
+
+  const handleSaveCustomer = async (payload: {
+    name: string;
+    whatsapp: string;
+    email?: string;
+    tier?: PriceTierType;
+    notes?: string;
+  }): Promise<void> => {
+    assertStaffToken();
+    const res = await fetch(apiUrl('/api/customers'), {
+      method: 'POST',
+      headers: staffHeaders(),
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || 'Gagal menyimpan data pelanggan.');
+    }
+    await refreshBootstrap();
+  };
+
+  const handleUpdateCustomer = async (
+    customerId: string,
+    patch: { name?: string; tier?: PriceTierType; notes?: string }
+  ): Promise<void> => {
+    assertStaffToken();
+    const res = await fetch(apiUrl(`/api/customers/${encodeURIComponent(customerId)}`), {
+      method: 'PATCH',
+      headers: staffHeaders(),
+      body: JSON.stringify(patch),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || 'Gagal memperbarui pelanggan.');
+    }
+    await refreshBootstrap();
+  };
+
   const handleSaveStoreSettings = async (
     patch: Partial<
       Omit<StoreSettings, 'updatedAt' | 'enabledPaymentMethods' | 'enabledPriceTiers'>
@@ -664,7 +833,7 @@ export default function App() {
       headers: staffHeaders(),
       body: JSON.stringify(patch),
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       throw new Error(data.error || 'Gagal menyimpan pengaturan toko.');
     }
@@ -676,22 +845,47 @@ export default function App() {
     return saved ?? storeSettings;
   };
 
-  const handleResetDemoStore = async (payload: ResetDemoStorePayload): Promise<void> => {
+  const handleResetDemoStore = async (
+    payload: ResetDemoStorePayload
+  ): Promise<{ durablePersistence: boolean }> => {
     const res = await fetch(apiUrl('/api/store/reset-demo'), {
       method: 'POST',
       headers: staffHeaders(),
       body: JSON.stringify(payload),
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       throw new Error(data.error || 'Gagal mereset data demo.');
     }
+    const durable = data.durablePersistence !== false;
+    setStorageStatus({
+      driver: String(data.storageDriver ?? storageStatus.driver),
+      durable,
+    });
     if (typeof window !== 'undefined') {
       try {
-        window.localStorage.removeItem(BOOTSTRAP_CACHE_KEY);
+        window.localStorage.removeItem('tokoku_storefront_cart_v1');
+        if (data.storeSettings && data.branch) {
+          window.localStorage.setItem(
+            BOOTSTRAP_CACHE_KEY,
+            JSON.stringify({
+              storeSettings: data.storeSettings,
+              branches: [data.branch],
+              variants: [],
+              stocks: [],
+            })
+          );
+        } else {
+          window.localStorage.removeItem(BOOTSTRAP_CACHE_KEY);
+        }
       } catch {
         // ignore storage errors
       }
+    }
+    try {
+      await posDb.offlineQueue.clear();
+    } catch {
+      // ignore IndexedDB errors
     }
     if (data.storeSettings) setStoreSettings(data.storeSettings);
     if (data.branch) setBranches([data.branch]);
@@ -702,8 +896,11 @@ export default function App() {
     setShifts([]);
     setMovements([]);
     setInquiries([]);
+    setVouchers([]);
+    setCustomers([]);
     setSelectedBranchId('ALL');
     await refreshBootstrap();
+    return { durablePersistence: durable };
   };
 
   const handleRecordOperatingExpense = async (payload: {
@@ -718,7 +915,7 @@ export default function App() {
       headers: staffHeaders(),
       body: JSON.stringify(payload),
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       throw new Error(data.error || 'Gagal mencatat pengeluaran operasional.');
     }
@@ -732,7 +929,7 @@ export default function App() {
       headers: staffHeaders(),
       body: JSON.stringify(payload),
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       throw new Error(data.error || 'Gagal menambahkan produk baru.');
     }
@@ -748,7 +945,7 @@ export default function App() {
       headers: staffHeaders(),
       body: JSON.stringify(patch),
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       throw new Error(data.error || 'Gagal memperbarui produk.');
     }
@@ -760,7 +957,7 @@ export default function App() {
       method: 'DELETE',
       headers: staffHeaders(),
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       throw new Error(data.error || 'Gagal menonaktifkan produk.');
     }
@@ -778,7 +975,7 @@ export default function App() {
       headers: staffHeaders(),
       body: JSON.stringify({ products: rows }),
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       throw new Error(data.error || 'Gagal mengimpor produk CSV.');
     }
@@ -800,7 +997,7 @@ export default function App() {
       headers: staffHeaders(),
       body: JSON.stringify(payload),
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       throw new Error(data.error || 'Gagal memperbarui aturan stok cabang.');
     }
@@ -816,7 +1013,7 @@ export default function App() {
       headers: staffHeaders(),
       body: JSON.stringify(newBranchInput),
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       throw new Error(data.error || 'Gagal menambah cabang baru.');
     }
@@ -833,7 +1030,7 @@ export default function App() {
       headers: staffHeaders(),
       body: JSON.stringify(patch),
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       throw new Error(data.error || 'Gagal memperbarui data cabang.');
     }
@@ -854,7 +1051,7 @@ export default function App() {
       headers: staffHeaders(),
       body: JSON.stringify({ branchId, variantId, qtyDelta, unitCost, notes }),
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       throw new Error(data.error || 'Gagal menyimpan penyesuaian stok.');
     }
@@ -875,11 +1072,15 @@ export default function App() {
       headers: staffHeaders(),
       body: JSON.stringify({ fromBranchId, toBranchId, variantId, qty }),
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       throw new Error(data.error || 'Gagal memindahkan stok antar cabang.');
     }
-    if (data.movementOut) void persistStockMovementToFirestore(data.movementOut).catch(() => {});
+    if (Array.isArray(data.movements)) {
+      for (const mv of data.movements) {
+        void persistStockMovementToFirestore(mv).catch(() => {});
+      }
+    }
     await refreshBootstrap();
   };
 
@@ -898,7 +1099,7 @@ export default function App() {
         awbNumber: options?.awbNumber,
       }),
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       throw new Error(data.error || 'Gagal memperbarui status pesanan.');
     }
@@ -914,7 +1115,7 @@ export default function App() {
       headers: staffHeaders(),
       body: JSON.stringify(payload),
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       throw new Error(data.error || 'Gagal memperbarui ongkir pesanan.');
     }
@@ -930,7 +1131,7 @@ export default function App() {
       headers: staffHeaders(),
       body: JSON.stringify(payload),
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       throw new Error(data.error || 'Gagal membuat pesanan manual.');
     }
@@ -949,7 +1150,7 @@ export default function App() {
       headers: staffHeaders(),
       body: JSON.stringify(payload),
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       throw new Error(data.error || 'Gagal mengonfirmasi pelunasan.');
     }
@@ -967,7 +1168,7 @@ export default function App() {
       headers: staffHeaders(),
       body: JSON.stringify(payload),
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       throw new Error(data.error || 'Gagal membatalkan pesanan.');
     }
@@ -1012,7 +1213,7 @@ export default function App() {
       headers: staffHeaders(),
       body: JSON.stringify(payload),
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       throw new Error(data.error || 'Gagal membuat tiket koordinasi gudang.');
     }
@@ -1063,7 +1264,7 @@ export default function App() {
       method: 'POST',
       headers: staffHeaders(),
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       throw new Error(data.error || 'Gagal membuat jurnal balik.');
     }
@@ -1103,8 +1304,12 @@ export default function App() {
     writeStoredStaffToken(session.token);
     setStaffSession(session);
     setAdminPreviewStorefront(false);
+    setAuthError(null);
+    setAdminNav('analytics');
     if ((session.role === 'KASIR' || session.role === 'RESTOCKER') && session.branchId !== 'ALL') {
       setSelectedBranchId(session.branchId);
+    } else {
+      setSelectedBranchId('ALL');
     }
     void refreshBootstrap(session.token, null);
   };
@@ -1178,14 +1383,16 @@ export default function App() {
                 })}
               </nav>
 
-              {/* Right: PWA Install + Cart + Gmail Customer Login */}
+              {/* Right: PWA Install + Cart + Customer Login */}
               <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-                <PWAInstallButton />
+                <div className="hidden sm:block">
+                  <PWAInstallButton />
+                </div>
                 <button
                   type="button"
                   onClick={() => setCartOpen(true)}
                   aria-label="Buka keranjang belanja"
-                  className="relative inline-flex items-center gap-1.5 px-3 py-2 text-sm font-semibold text-teal-950 bg-teal-50/80 border border-teal-200 hover:bg-teal-100 rounded-full whitespace-nowrap transition-colors"
+                  className="relative inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-sm font-semibold text-teal-950 bg-teal-50/80 border border-teal-200 hover:bg-teal-100 rounded-full whitespace-nowrap transition-colors min-h-[40px]"
                 >
                   <ShoppingBag className="w-4 h-4 text-teal-700" />
                   <span className="hidden sm:inline">Keranjang</span>
@@ -1204,7 +1411,8 @@ export default function App() {
                     <button
                       type="button"
                       onClick={handleCustomerSignOut}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium text-slate-600 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg whitespace-nowrap"
+                      aria-label="Keluar akun pelanggan"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium text-slate-600 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg whitespace-nowrap min-h-[40px]"
                     >
                       <LogOut className="w-3.5 h-3.5" />
                       <span className="hidden sm:inline">Keluar</span>
@@ -1215,7 +1423,7 @@ export default function App() {
                     type="button"
                     onClick={handleOpenCustomerLogin}
                     disabled={authBusy}
-                    className="inline-flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-2 text-xs sm:text-sm font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg whitespace-nowrap disabled:opacity-60"
+                    className="inline-flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-2 text-xs sm:text-sm font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg whitespace-nowrap disabled:opacity-60 min-h-[40px]"
                   >
                     <UserIcon className="w-3.5 h-3.5 shrink-0" />
                     <span className="sm:hidden">Masuk</span>
@@ -1227,7 +1435,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setAdminPreviewStorefront(false)}
-                    className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-lg whitespace-nowrap"
+                    className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-lg whitespace-nowrap min-h-[40px]"
                   >
                     <ArrowLeft className="w-3.5 h-3.5" />
                     <span className="hidden sm:inline">Kembali ke Admin</span>
@@ -1290,6 +1498,7 @@ export default function App() {
               variants={variants}
               stocks={stocks}
               orders={orders}
+              vouchers={vouchers}
               storeSettings={storeSettings}
               activeTab={storefrontTab}
               onChangeTab={setStorefrontTab}
@@ -1310,7 +1519,7 @@ export default function App() {
             />
           </main>
 
-          <footer className="border-t border-slate-200 bg-white mt-12">
+          <footer className={`border-t border-slate-200 bg-white mt-12 ${cartCount > 0 ? 'pb-20 sm:pb-0' : ''}`}>
             <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500">
               <div>
                 <span className="font-semibold text-slate-800">{storeSettings.storeName}</span> — Belanja langsung dari{' '}
@@ -1359,27 +1568,37 @@ export default function App() {
 
               {staffSession.branchId && staffSession.branchId !== 'ALL' ? (
                 <span className="px-2.5 py-1 text-xs font-semibold bg-teal-50 border border-teal-200 text-teal-900 rounded-md truncate max-w-[200px]">
-                  {activePosBranch.code} — {activePosBranch.city}
+                  {activePosBranch ? `${activePosBranch.code} — ${activePosBranch.city}` : 'Memuat cabang...'}
                 </span>
-              ) : (
+              ) : activePosBranch ? (
                 <select
                   aria-label="Pilih cabang kasir"
                   value={activePosBranch.id}
                   onChange={(e) => setSelectedBranchId(e.target.value)}
                   className="px-2.5 py-1.5 text-xs font-medium bg-slate-50 border border-slate-300 rounded-md text-slate-900 max-w-[180px]"
                 >
-                  {branches
-                    .filter((b) => b.isActive)
-                    .map((b) => (
-                      <option key={b.id} value={b.id}>
-                        {b.code} — {b.city}
-                      </option>
-                    ))}
+                  {posSelectableBranches.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.code} — {b.city}
+                    </option>
+                  ))}
                 </select>
+              ) : (
+                <span className="text-xs text-slate-500">Memuat cabang...</span>
               )}
             </div>
 
-            <div className="flex items-center gap-3 shrink-0">
+            <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+              <button
+                type="button"
+                onClick={() => void refreshBootstrap()}
+                disabled={syncingData}
+                title="Muat ulang data terbaru dari server"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-600 bg-slate-50 border border-slate-200 hover:bg-slate-100 rounded-md whitespace-nowrap disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${syncingData ? 'animate-spin' : ''}`} />
+                <span className="hidden md:inline">{syncingData ? 'Menyegarkan...' : 'Segarkan'}</span>
+              </button>
               <PWAInstallButton />
               <div className="hidden sm:flex flex-col text-right leading-tight">
                 <span className="text-xs font-semibold text-slate-900">
@@ -1402,20 +1621,27 @@ export default function App() {
 
           <main className="flex-1 p-4 sm:p-6 max-w-[1440px] w-full mx-auto">
             <Suspense fallback={<ViewLoadingFallback />}>
-              <PosView
-              branch={activePosBranch}
-              variants={variants}
-              stocks={stocks}
-              shifts={shifts}
-              orders={orders}
-              storeSettings={storeSettings}
-              cashierDefaultName={staffSession.fullName}
-              onOpenShift={handleOpenShift}
-              onCloseShift={handleCloseShift}
-              onSubmitPosTransaction={handleSubmitPosTransaction}
-              onSyncOfflineBatch={handleSyncOfflineBatch}
-              onUpdateVariantBarcode={handleUpdateVariantBarcode}
-            />
+              {activePosBranch ? (
+                <PosView
+                  branch={activePosBranch}
+                  variants={variants}
+                  stocks={stocks}
+                  shifts={shifts}
+                  orders={orders}
+                  vouchers={vouchers}
+                  customers={customers}
+                  storeSettings={storeSettings}
+                  cashierDefaultName={staffSession.fullName}
+                  onOpenShift={handleOpenShift}
+                  onCloseShift={handleCloseShift}
+                  onRecordShiftCashMovement={handleRecordShiftCashMovement}
+                  onSubmitPosTransaction={handleSubmitPosTransaction}
+                  onSyncOfflineBatch={handleSyncOfflineBatch}
+                  onUpdateVariantBarcode={handleUpdateVariantBarcode}
+                />
+              ) : (
+                <ViewLoadingFallback />
+              )}
             </Suspense>
           </main>
         </div>
@@ -1623,19 +1849,24 @@ export default function App() {
 
           {/* Mobile Admin Drawer */}
           {mobileAdminNavOpen && (
-            <div className="fixed inset-0 z-40 lg:hidden flex">
+            <div
+              className="fixed inset-0 z-40 lg:hidden flex"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Menu Navigasi Admin"
+            >
               <div
                 className="fixed inset-0 bg-slate-900/40"
                 onClick={() => setMobileAdminNavOpen(false)}
               />
-              <div className="relative w-64 max-w-full bg-white h-full flex flex-col border-r border-slate-200 z-50">
+              <div className="relative w-72 max-w-[85vw] bg-white h-full flex flex-col border-r border-slate-200 z-50">
                 <div className="h-16 px-5 flex items-center justify-between border-b border-slate-200 shrink-0">
-                  <span className="text-base font-bold text-slate-900">Panel Admin</span>
+                  <span className="text-base font-bold text-slate-900">Menu Admin</span>
                   <button
                     type="button"
                     aria-label="Tutup menu admin"
                     onClick={() => setMobileAdminNavOpen(false)}
-                    className="p-1.5 text-slate-500 hover:text-slate-900"
+                    className="p-2 text-slate-500 hover:text-slate-900 rounded-lg"
                   >
                     <X className="w-5 h-5" />
                   </button>
@@ -1675,12 +1906,17 @@ export default function App() {
                           setAdminNav(item.id);
                           setMobileAdminNavOpen(false);
                         }}
-                        className={`w-full flex items-center gap-2.5 px-3 py-2 text-sm font-medium rounded-md ${
-                          active ? 'bg-teal-50 text-teal-900' : 'text-slate-600 hover:bg-slate-50'
+                        className={`w-full flex items-center gap-2.5 px-3 py-2.5 text-sm font-medium rounded-xl ${
+                          active ? 'bg-teal-50 text-teal-900 font-semibold' : 'text-slate-600 hover:bg-slate-50'
                         }`}
                       >
                         <Icon className="w-4 h-4 shrink-0" />
-                        <span>{item.label}</span>
+                        <span className="flex-1 text-left">{item.label}</span>
+                        {item.id === 'whatsapp' && pendingAttentionOrderCount > 0 && (
+                          <span className="px-1.5 py-0.5 text-[10px] font-bold font-mono bg-amber-500 text-white rounded-full">
+                            {pendingAttentionOrderCount}
+                          </span>
+                        )}
                       </button>
                     );
                   })}
@@ -1759,8 +1995,18 @@ export default function App() {
               </div>
             </header>
 
-            {(authError || syncWarning) && (
+            {(authError || syncWarning || !storageStatus.durable) && (
               <div className="mx-4 lg:mx-8 mt-4 space-y-2">
+                {!storageStatus.durable && (
+                  <div className="bg-red-50 border border-red-300 rounded-xl p-3.5 text-xs text-red-900 space-y-1">
+                    <div className="font-bold">
+                      Peringatan Penyimpanan Sementara (Database Belum Terhubung)
+                    </div>
+                    <p>
+                      Backend Vercel Anda belum terhubung ke database permanen (<code>DATABASE_URL</code> kosong, driver: <code>{storageStatus.driver}</code>). Semua perubahan — termasuk <strong>Hapus Data Demo</strong>, produk baru, dan transaksi — akan kembali ke data contoh setiap kali halaman di-refresh atau server tidur. Hubungkan <strong>Neon Postgres / Supabase</strong> di tab <strong>Storage</strong> proyek Backend Vercel lalu <strong>Redeploy</strong>.
+                    </p>
+                  </div>
+                )}
                 {authError && (
                   <div className="bg-red-50 border border-red-200 rounded-md p-3 text-xs text-red-800">
                     {authError}
@@ -1840,6 +2086,18 @@ export default function App() {
                   onUpdateInquiryStatus={handleUpdateInquiryStatus}
                 />
               )}
+              {adminNav === 'promo' && (
+                <PromoCustomersView
+                  storeSettings={storeSettings}
+                  vouchers={vouchers}
+                  customers={customers}
+                  onCreateVoucher={handleCreateVoucher}
+                  onUpdateVoucher={handleUpdateVoucher}
+                  onDeleteVoucher={handleDeleteVoucher}
+                  onSaveCustomer={handleSaveCustomer}
+                  onUpdateCustomer={handleUpdateCustomer}
+                />
+              )}
               {adminNav === 'accounting' && (
                 <AccountingRbacView
                   staffToken={staffSession.token}
@@ -1857,6 +2115,10 @@ export default function App() {
                 <StoreSettingsView
                   settings={storeSettings}
                   staffToken={staffSession.token}
+                  durablePersistence={storageStatus.durable}
+                  hasDemoProducts={variants.some(
+                    (v) => v.sku === 'GRN-PRO-64M' || v.id === 'var-esp-grinder'
+                  )}
                   onBackupRestored={() => refreshBootstrap()}
                   onSaveSettings={handleSaveStoreSettings}
                   onResetDemoStore={handleResetDemoStore}
@@ -1876,30 +2138,36 @@ export default function App() {
                   onAdjustStock={handleAdjustStock}
                 />
               )}
-              {adminNav === 'pos' && (
-                <PosView
-                  branch={activePosBranch}
-                  variants={variants}
-                  stocks={stocks}
-                  shifts={shifts}
-                  orders={orders}
-                  storeSettings={storeSettings}
-                  cashierDefaultName={staffSession.fullName}
-                  hasBottomNav={true}
-                  onOpenShift={handleOpenShift}
-                  onCloseShift={handleCloseShift}
-                  onSubmitPosTransaction={handleSubmitPosTransaction}
-                  onSyncOfflineBatch={handleSyncOfflineBatch}
-                  onUpdateVariantBarcode={handleUpdateVariantBarcode}
-                />
-              )}
+              {adminNav === 'pos' &&
+                (activePosBranch ? (
+                  <PosView
+                    branch={activePosBranch}
+                    variants={variants}
+                    stocks={stocks}
+                    shifts={shifts}
+                    orders={orders}
+                    vouchers={vouchers}
+                    customers={customers}
+                    storeSettings={storeSettings}
+                    cashierDefaultName={staffSession.fullName}
+                    hasBottomNav={true}
+                    onOpenShift={handleOpenShift}
+                    onCloseShift={handleCloseShift}
+                    onRecordShiftCashMovement={handleRecordShiftCashMovement}
+                    onSubmitPosTransaction={handleSubmitPosTransaction}
+                    onSyncOfflineBatch={handleSyncOfflineBatch}
+                    onUpdateVariantBarcode={handleUpdateVariantBarcode}
+                  />
+                ) : (
+                  <ViewLoadingFallback />
+                ))}
               </Suspense>
             </main>
 
             {/* Mobile Native-Style Bottom Navigation Bar for UMKM Admin on Phone */}
             <nav
               aria-label="Navigasi cepat mobile admin"
-              className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 px-2 py-1.5 grid grid-cols-5 gap-1 shadow-lg no-print"
+              className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 px-2 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] grid grid-cols-5 gap-1 shadow-lg no-print"
             >
               {(
                 [
@@ -1934,7 +2202,10 @@ export default function App() {
                 type="button"
                 onClick={() => setMobileAdminNavOpen(true)}
                 className={`flex flex-col items-center justify-center py-1 rounded-xl text-[11px] font-semibold transition-colors ${
-                  adminNav === 'accounting' || adminNav === 'settings' || adminNav === 'integrations'
+                  adminNav === 'accounting' ||
+                  adminNav === 'settings' ||
+                  adminNav === 'integrations' ||
+                  adminNav === 'promo'
                     ? 'text-teal-700 bg-teal-50'
                     : 'text-slate-500 hover:text-slate-900'
                 }`}

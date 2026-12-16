@@ -11,6 +11,8 @@ export interface OfflinePosQueueRecord {
   offlineClientTxId: string;
   branchId: string;
   priceTier?: PriceTierType;
+  voucherCode?: string;
+  manualDiscountTotal?: string;
   payload: OrderItemRecord;
   synced: number; // 0 = pending, 1 = synced
   queuedAt: string;

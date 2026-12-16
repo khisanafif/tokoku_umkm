@@ -9,6 +9,8 @@ export function resolveDatabaseUrl(env: NodeJS.ProcessEnv = process.env): string
     env.DATABASE_URL?.trim() ||
     env.POSTGRES_PRISMA_URL?.trim() ||
     env.POSTGRES_URL?.trim() ||
+    env.DATABASE_URL_UNPOOLED?.trim() ||
+    env.POSTGRES_URL_NON_POOLING?.trim() ||
     ''
   );
 }

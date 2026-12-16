@@ -32,6 +32,7 @@ import {
 } from '@tokoku/shared/engine';
 import { OrderReceiptModal } from './OrderReceiptModal';
 import { apiUrl } from '../lib/apiClient';
+import { parseRupiahToDecimalStr, parseRupiahToInt, useModalEscape } from '../lib/formatInput';
 import { normalizeWaPhone } from '../lib/imageUpload';
 import type {
   BranchItem,
@@ -198,6 +199,31 @@ export function WhatsAppView({
     type: 'success' | 'error';
     message: string;
   } | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
+
+  const activeVariants = useMemo(
+    () => variants.filter((v) => v.isActive !== false),
+    [variants]
+  );
+
+  useEffect(() => {
+    const activeBrList = branches.filter((b) => b.isActive);
+    const pool = activeBrList.length > 0 ? activeBrList : branches;
+    if (pool.length === 0) return;
+    if (selectedBranchId !== 'ALL' && pool.some((b) => b.id === selectedBranchId)) {
+      setNewTicketBranchId(selectedBranchId);
+    } else if (!pool.some((b) => b.id === newTicketBranchId)) {
+      setNewTicketBranchId(pool[0].id);
+    }
+  }, [branches, selectedBranchId, newTicketBranchId]);
+
+  useEffect(() => {
+    if (activeVariants.length === 0) {
+      if (newTicketVariantId) setNewTicketVariantId('');
+    } else if (!activeVariants.some((v) => v.id === newTicketVariantId)) {
+      setNewTicketVariantId(activeVariants[0].id);
+    }
+  }, [activeVariants, newTicketVariantId]);
 
   const [paymentModalOrder, setPaymentModalOrder] = useState<OrderItemRecord | null>(null);
   const [settlementMethod, setSettlementMethod] = useState<PaymentMethod>(PaymentMethod.CASH);
@@ -276,14 +302,14 @@ export function WhatsAppView({
       })
       .filter((x): x is NonNullable<typeof x> => x !== null);
     const subtotal = decSum(lines.map((l) => l.lineSubtotal));
-    const rawDisc = Math.max(0, Number(manualDiscount.replace(/[^0-9]/g, '')) || 0);
+    const rawDisc = parseRupiahToInt(manualDiscount);
     const clampedDisc = Math.min(rawDisc, Number(subtotal)).toFixed(2);
     const taxable = decSub(subtotal, clampedDisc);
     const tax = calculateOptionalTax(taxable, storeSettings);
     const ship =
       manualDelivery === 'PICKUP'
         ? '0.00'
-        : Math.max(0, Number(manualShipCost.replace(/[^0-9]/g, '')) || 0).toFixed(2);
+        : parseRupiahToDecimalStr(manualShipCost);
     const grandTotal = decAdd(decAdd(taxable, tax), ship);
     return { lines, subtotal, discount: clampedDisc, tax, ship, grandTotal };
   }, [manualItems, variants, manualPriceTier, manualDiscount, manualDelivery, manualShipCost, storeSettings]);
@@ -292,6 +318,12 @@ export function WhatsAppView({
   const [cancelReason, setCancelReason] = useState('');
   const [cancelRestock, setCancelRestock] = useState(true);
   const [cancelBusy, setCancelBusy] = useState(false);
+
+  useModalEscape(Boolean(shipModalOrder), () => setShipModalOrder(null));
+  useModalEscape(Boolean(editShipModalOrder), () => setEditShipModalOrder(null));
+  useModalEscape(Boolean(paymentModalOrder), () => setPaymentModalOrder(null));
+  useModalEscape(Boolean(cancelModalOrder), () => setCancelModalOrder(null));
+  useModalEscape(manualModalOpen, () => setManualModalOpen(false));
 
   const branchOrders = useMemo(() => {
     return selectedBranchId === 'ALL'
@@ -353,7 +385,7 @@ export function WhatsAppView({
   }, [orders, selectedBranchId, statusFilter, orderSearch]);
 
   const activeOrder =
-    orders.find((o) => o.id === selectedOrderId) ?? scopedOrders[0] ?? orders[0];
+    scopedOrders.find((o) => o.id === selectedOrderId) ?? scopedOrders[0];
   const activeTemplate =
     templates.find((t) => t.id === selectedTemplateId) ?? templates[0];
   const activeInquiry =
@@ -416,6 +448,7 @@ export function WhatsAppView({
 
   const openShipModal = (order: OrderItemRecord) => {
     setActionFeedback(null);
+    setModalError(null);
     setShipModalOrder(order);
     setShipCourier(order.courierName || 'Kurir Toko');
     setShipAwb(order.awbNumber || '');
@@ -425,19 +458,32 @@ export function WhatsAppView({
     e.preventDefault();
     if (!shipModalOrder) return;
     setShipBusy(true);
+    setModalError(null);
+    setActionFeedback(null);
+    setBusyOrderId(shipModalOrder.id);
     try {
-      await handleAdvanceStatus(shipModalOrder, OrderStatus.SHIPPED, {
+      await onAdvanceOrderStatus(shipModalOrder.id, OrderStatus.SHIPPED, {
         courierName: shipCourier.trim() || undefined,
         awbNumber: shipAwb.trim() || undefined,
       });
+      setActionFeedback({
+        type: 'success',
+        message: `Pesanan ${shipModalOrder.orderCode} berhasil ditandai Dikirim.`,
+      });
       setShipModalOrder(null);
+    } catch (err) {
+      setModalError(
+        err instanceof Error ? err.message : 'Gagal memperbarui status pengiriman pesanan.'
+      );
     } finally {
       setShipBusy(false);
+      setBusyOrderId(null);
     }
   };
 
   const openEditShippingModal = (order: OrderItemRecord) => {
     setActionFeedback(null);
+    setModalError(null);
     setEditShipModalOrder(order);
     setEditShipCost(String(Math.round(Number(order.shippingCost) || 0)));
     setEditShipNote(order.shippingNote || '');
@@ -447,16 +493,13 @@ export function WhatsAppView({
   const handleEditShippingSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editShipModalOrder || !onUpdateOrderShipping) return;
-    const costNum = Number(editShipCost.replace(/[^0-9]/g, ''));
-    if (Number.isNaN(costNum) || costNum < 0) {
-      setActionFeedback({ type: 'error', message: 'Nominal ongkir tidak valid.' });
-      return;
-    }
+    const costStr = editShipMethod === 'PICKUP' ? '0.00' : parseRupiahToDecimalStr(editShipCost);
     setEditShipBusy(true);
+    setModalError(null);
     setActionFeedback(null);
     try {
       await onUpdateOrderShipping(editShipModalOrder.id, {
-        shippingCost: (editShipMethod === 'PICKUP' ? 0 : costNum).toFixed(2),
+        shippingCost: costStr,
         shippingNote: editShipNote.trim() || 'Ongkir disesuaikan admin',
         deliveryMethod: editShipMethod,
       });
@@ -466,10 +509,7 @@ export function WhatsAppView({
       });
       setEditShipModalOrder(null);
     } catch (err) {
-      setActionFeedback({
-        type: 'error',
-        message: err instanceof Error ? err.message : 'Gagal memperbarui ongkir.',
-      });
+      setModalError(err instanceof Error ? err.message : 'Gagal memperbarui ongkir.');
     } finally {
       setEditShipBusy(false);
     }
@@ -531,8 +571,8 @@ export function WhatsAppView({
       setManualError('Alamat pengiriman wajib diisi untuk opsi antar/COD.');
       return;
     }
-    const shipNum = Math.max(0, Number(manualShipCost.replace(/[^0-9]/g, '')) || 0);
-    const discNum = Math.max(0, Number(manualDiscount.replace(/[^0-9]/g, '')) || 0);
+    const shipStr = manualDelivery === 'PICKUP' ? '0.00' : parseRupiahToDecimalStr(manualShipCost);
+    const discNum = parseRupiahToInt(manualDiscount);
     if (discNum > Number(manualOrderSummary.subtotal)) {
       setManualError('Nominal diskon tidak boleh melebihi subtotal produk.');
       return;
@@ -549,7 +589,7 @@ export function WhatsAppView({
           manualDelivery === 'PICKUP' ? 'Ambil di Toko' : manualAddress.trim(),
         buyerNote: manualBuyerNote.trim() || undefined,
         deliveryMethod: manualDelivery,
-        manualShippingCost: manualDelivery === 'PICKUP' ? '0.00' : shipNum.toFixed(2),
+        manualShippingCost: shipStr,
         shippingNote: manualShipNote.trim() || undefined,
         discountTotal: discNum > 0 ? discNum.toFixed(2) : undefined,
         paymentMethod: manualDelivery === 'COD' ? PaymentMethod.COD : manualPayMethod,
@@ -576,6 +616,7 @@ export function WhatsAppView({
 
   const openPaymentModal = (order: OrderItemRecord) => {
     setActionFeedback(null);
+    setModalError(null);
     setPaymentModalOrder(order);
     setSettlementMethod(
       order.deliveryMethod === 'COD' ? PaymentMethod.CASH : PaymentMethod.BANK_TRANSFER
@@ -588,11 +629,15 @@ export function WhatsAppView({
     e.preventDefault();
     if (!paymentModalOrder || !onConfirmPayment) return;
     setSettlementBusy(true);
+    setModalError(null);
     setActionFeedback(null);
     try {
+      const normalizedSettlement = settlementAmount.trim()
+        ? parseRupiahToDecimalStr(settlementAmount)
+        : paymentModalOrder.remainingBalance;
       await onConfirmPayment(paymentModalOrder.id, {
         paymentMethod: settlementMethod,
-        amount: settlementAmount.trim() || paymentModalOrder.remainingBalance,
+        amount: normalizedSettlement,
         note: settlementNote.trim() || undefined,
       });
       setActionFeedback({
@@ -601,10 +646,7 @@ export function WhatsAppView({
       });
       setPaymentModalOrder(null);
     } catch (err) {
-      setActionFeedback({
-        type: 'error',
-        message: err instanceof Error ? err.message : 'Gagal mencatat pelunasan.',
-      });
+      setModalError(err instanceof Error ? err.message : 'Gagal mencatat pelunasan.');
     } finally {
       setSettlementBusy(false);
     }
@@ -612,6 +654,7 @@ export function WhatsAppView({
 
   const openCancelModal = (order: OrderItemRecord) => {
     setActionFeedback(null);
+    setModalError(null);
     setCancelModalOrder(order);
     setCancelReason('');
     setCancelRestock(true);
@@ -621,6 +664,7 @@ export function WhatsAppView({
     e.preventDefault();
     if (!cancelModalOrder || !onCancelOrder) return;
     setCancelBusy(true);
+    setModalError(null);
     setActionFeedback(null);
     try {
       await onCancelOrder(cancelModalOrder.id, {
@@ -633,10 +677,7 @@ export function WhatsAppView({
       });
       setCancelModalOrder(null);
     } catch (err) {
-      setActionFeedback({
-        type: 'error',
-        message: err instanceof Error ? err.message : 'Gagal membatalkan pesanan.',
-      });
+      setModalError(err instanceof Error ? err.message : 'Gagal membatalkan pesanan.');
     } finally {
       setCancelBusy(false);
     }
@@ -655,7 +696,7 @@ export function WhatsAppView({
         },
         body: JSON.stringify({ instruction: draftInstruction.trim() }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Gagal membuat draf template.');
       if (data.text) {
         await onUpdateTemplate({ ...activeTemplate, bodyTemplate: data.text });
@@ -692,7 +733,7 @@ export function WhatsAppView({
       (selectedBranchId !== 'ALL'
         ? selectedBranchId
         : branches.find((b) => b.isActive)?.id ?? branches[0]?.id ?? '');
-    const selectedVar = variants.find((v) => v.id === newTicketVariantId);
+    const selectedVar = activeVariants.find((v) => v.id === newTicketVariantId);
     const sku = selectedVar ? selectedVar.sku : newTicketManualSku.trim();
     const productName = selectedVar ? selectedVar.productName : newTicketManualProduct.trim();
     const initialMessage = newTicketMessage.trim();
@@ -731,7 +772,7 @@ export function WhatsAppView({
             initialMessage,
           }),
         });
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || 'Gagal membuat tiket koordinasi baru.');
         created = data.inquiry;
       }
@@ -991,7 +1032,11 @@ export function WhatsAppView({
                       Pratinjau WA
                     </button>
 
-                    {canManagePaymentsAndCancel && onUpdateOrderShipping && !isTerminal && order.status !== OrderStatus.COMPLETED && (
+                    {canManagePaymentsAndCancel &&
+                      onUpdateOrderShipping &&
+                      !isTerminal &&
+                      order.status !== OrderStatus.SHIPPED &&
+                      order.status !== OrderStatus.COMPLETED && (
                       <button
                         type="button"
                         disabled={isBusy}
@@ -1094,7 +1139,7 @@ export function WhatsAppView({
           </div>
 
           {canManagePaymentsAndCancel && (
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               <label htmlFor="ai-tpl-prompt" className="sr-only">
                 Instruksi draf template Gemini
               </label>
@@ -1103,7 +1148,7 @@ export function WhatsAppView({
                 type="text"
                 value={draftInstruction}
                 onChange={(e) => setDraftInstruction(e.target.value)}
-                className="flex-1 px-3 py-1.5 text-xs border border-slate-300 rounded-md"
+                className="flex-1 min-w-[200px] px-3 py-1.5 text-xs border border-slate-300 rounded-md"
               />
               <button
                 type="button"
@@ -1259,8 +1304,8 @@ export function WhatsAppView({
                       : branches.find((b) => b.isActive)?.id ?? branches[0]?.id ?? ''
                   );
                 }
-                if (!newTicketVariantId && variants[0]) {
-                  setNewTicketVariantId(variants[0].id);
+                if (!newTicketVariantId && activeVariants[0]) {
+                  setNewTicketVariantId(activeVariants[0].id);
                 }
               }}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-teal-900 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-md whitespace-nowrap"
@@ -1314,7 +1359,7 @@ export function WhatsAppView({
                   ))}
                 </select>
               </div>
-              {variants.length > 0 ? (
+              {activeVariants.length > 0 ? (
                 <div>
                   <label
                     htmlFor="new-ticket-variant"
@@ -1329,13 +1374,11 @@ export function WhatsAppView({
                     onChange={(e) => setNewTicketVariantId(e.target.value)}
                     className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
                   >
-                    {variants
-                      .filter((v) => v.isActive !== false)
-                      .map((v) => (
-                        <option key={v.id} value={v.id}>
-                          [{v.sku}] {v.productName} ({v.variantName})
-                        </option>
-                      ))}
+                    {activeVariants.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        [{v.sku}] {v.productName} ({v.variantName})
+                      </option>
+                    ))}
                   </select>
                 </div>
               ) : (
@@ -1407,12 +1450,23 @@ export function WhatsAppView({
               {onUpdateInquiryStatus && (
                 <button
                   type="button"
-                  onClick={() =>
-                    void onUpdateInquiryStatus(
-                      activeInquiry.id,
-                      activeInquiry.status === 'RESOLVED' ? 'OPEN' : 'RESOLVED'
-                    )
-                  }
+                  onClick={async () => {
+                    setActionFeedback(null);
+                    try {
+                      await onUpdateInquiryStatus(
+                        activeInquiry.id,
+                        activeInquiry.status === 'RESOLVED' ? 'OPEN' : 'RESOLVED'
+                      );
+                    } catch (err) {
+                      setActionFeedback({
+                        type: 'error',
+                        message:
+                          err instanceof Error
+                            ? err.message
+                            : 'Gagal memperbarui status tiket koordinasi.',
+                      });
+                    }
+                  }}
                   className="px-2.5 py-1 text-[11px] font-medium bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 rounded whitespace-nowrap"
                 >
                   {activeInquiry.status === 'RESOLVED' ? 'Buka Lagi' : 'Tandai Selesai'}
@@ -1501,6 +1555,11 @@ export function WhatsAppView({
               </button>
             </div>
             <div className="p-5 space-y-4">
+              {modalError && (
+                <div className="bg-red-50 border border-red-200 rounded-md px-3 py-2 text-xs text-red-800">
+                  {modalError}
+                </div>
+              )}
               <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg text-xs space-y-1">
                 <div className="font-semibold text-slate-900 font-mono">
                   {paymentModalOrder.orderCode} · {paymentModalOrder.customerName}
@@ -1617,6 +1676,11 @@ export function WhatsAppView({
               </button>
             </div>
             <div className="p-5 space-y-4">
+              {modalError && (
+                <div className="bg-red-50 border border-red-200 rounded-md px-3 py-2 text-xs text-red-800">
+                  {modalError}
+                </div>
+              )}
               <p className="text-xs text-slate-600 leading-relaxed">
                 Pesanan <span className="font-mono font-semibold text-slate-900">{cancelModalOrder.orderCode}</span>{' '}
                 ({cancelModalOrder.customerName}) akan dibatalkan dan sistem akan membuat jurnal balik otomatis agar laporan keuangan tetap seimbang.
@@ -1681,10 +1745,13 @@ export function WhatsAppView({
           role="dialog"
           aria-modal="true"
           aria-labelledby="ship-order-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShipModalOrder(null);
+          }}
         >
           <form
             onSubmit={handleShipOrderSubmit}
-            className="bg-white border border-slate-200 rounded-xl w-full max-w-md shadow-xl overflow-hidden"
+            className="bg-white border border-slate-200 rounded-xl w-full max-w-md max-h-[90vh] overflow-y-auto shadow-xl"
           >
             <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
               <h3 id="ship-order-title" className="text-base font-semibold text-slate-900">
@@ -1700,6 +1767,11 @@ export function WhatsAppView({
               </button>
             </div>
             <div className="p-5 space-y-3.5">
+              {modalError && (
+                <div className="bg-red-50 border border-red-200 rounded-md px-3 py-2 text-xs text-red-800">
+                  {modalError}
+                </div>
+              )}
               <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg text-xs">
                 <div className="font-mono font-semibold text-slate-900">
                   {shipModalOrder.orderCode} · {shipModalOrder.customerName}
@@ -1772,10 +1844,13 @@ export function WhatsAppView({
           role="dialog"
           aria-modal="true"
           aria-labelledby="edit-ship-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setEditShipModalOrder(null);
+          }}
         >
           <form
             onSubmit={handleEditShippingSubmit}
-            className="bg-white border border-slate-200 rounded-xl w-full max-w-md shadow-xl overflow-hidden"
+            className="bg-white border border-slate-200 rounded-xl w-full max-w-md max-h-[90vh] overflow-y-auto shadow-xl"
           >
             <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
               <h3 id="edit-ship-title" className="text-base font-semibold text-slate-900">
@@ -1791,6 +1866,11 @@ export function WhatsAppView({
               </button>
             </div>
             <div className="p-5 space-y-3.5">
+              {modalError && (
+                <div className="bg-red-50 border border-red-200 rounded-md px-3 py-2 text-xs text-red-800">
+                  {modalError}
+                </div>
+              )}
               <div>
                 <label htmlFor="edit-ship-method" className="block text-xs font-medium text-slate-700 mb-1">
                   Metode Pengiriman
@@ -1812,8 +1892,8 @@ export function WhatsAppView({
                 </label>
                 <input
                   id="edit-ship-cost"
-                  type="number"
-                  min="0"
+                  type="text"
+                  inputMode="numeric"
                   disabled={editShipMethod === 'PICKUP'}
                   value={editShipMethod === 'PICKUP' ? '0' : editShipCost}
                   onChange={(e) => setEditShipCost(e.target.value)}
@@ -1961,35 +2041,39 @@ export function WhatsAppView({
                     </label>
                   )}
                 </div>
-                <div className="flex flex-wrap sm:flex-nowrap gap-2">
-                  <select
-                    value={manualSelectedVariantId}
-                    onChange={(e) => setManualSelectedVariantId(e.target.value)}
-                    className="flex-1 min-w-[200px] px-2.5 py-2 text-xs bg-white border border-slate-300 rounded-md"
-                  >
-                    {variants
-                      .filter((v) => v.isActive !== false)
-                      .map((v) => (
+                {activeVariants.length === 0 ? (
+                  <div className="bg-amber-50 border border-amber-200 rounded-md px-3 py-2 text-xs text-amber-900">
+                    Belum ada produk aktif di katalog. Tambahkan produk dulu di menu <strong>Produk &amp; Stok</strong> sebelum mencatat pesanan manual.
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap sm:flex-nowrap gap-2">
+                    <select
+                      value={manualSelectedVariantId}
+                      onChange={(e) => setManualSelectedVariantId(e.target.value)}
+                      className="flex-1 min-w-[200px] px-2.5 py-2 text-xs bg-white border border-slate-300 rounded-md"
+                    >
+                      {activeVariants.map((v) => (
                         <option key={v.id} value={v.id}>
                           [{v.sku}] {v.productName} ({v.variantName}) — {formatIDR(v.basePrice)}
                         </option>
                       ))}
-                  </select>
-                  <input
-                    type="number"
-                    min="1"
-                    value={manualQtyInput}
-                    onChange={(e) => setManualQtyInput(e.target.value)}
-                    className="w-20 px-2.5 py-2 text-xs font-mono bg-white border border-slate-300 rounded-md text-center"
-                  />
-                  <button
-                    type="button"
-                    onClick={handleAddManualItem}
-                    className="px-3 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-md whitespace-nowrap"
-                  >
-                    + Tambah
-                  </button>
-                </div>
+                    </select>
+                    <input
+                      type="number"
+                      min="1"
+                      value={manualQtyInput}
+                      onChange={(e) => setManualQtyInput(e.target.value)}
+                      className="w-20 px-2.5 py-2 text-xs font-mono bg-white border border-slate-300 rounded-md text-center"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleAddManualItem}
+                      className="px-3 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-md whitespace-nowrap"
+                    >
+                      + Tambah
+                    </button>
+                  </div>
+                )}
 
                 {manualOrderSummary.lines.length > 0 && (
                   <div className="divide-y divide-slate-200 bg-white border border-slate-200 rounded-md">
@@ -2049,8 +2133,8 @@ export function WhatsAppView({
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">Ongkir (Rp)</label>
                   <input
-                    type="number"
-                    min="0"
+                    type="text"
+                    inputMode="numeric"
                     disabled={manualDelivery === 'PICKUP'}
                     value={manualDelivery === 'PICKUP' ? '0' : manualShipCost}
                     onChange={(e) => setManualShipCost(e.target.value)}
@@ -2060,8 +2144,8 @@ export function WhatsAppView({
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">Diskon (Rp)</label>
                   <input
-                    type="number"
-                    min="0"
+                    type="text"
+                    inputMode="numeric"
                     value={manualDiscount}
                     onChange={(e) => setManualDiscount(e.target.value)}
                     className="w-full px-2.5 py-2 text-xs font-mono border border-slate-300 rounded-md"

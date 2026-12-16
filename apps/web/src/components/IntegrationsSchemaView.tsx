@@ -153,13 +153,23 @@ export function IntegrationsSchemaView({
       });
   }, [staffToken]);
 
+  useEffect(() => {
+    if (branches.length > 0 && !branches.some((b) => b.id === selectedBranchId)) {
+      setSelectedBranchId(branches[0].id);
+    }
+  }, [branches, selectedBranchId]);
+
   const selectedBranch = branches.find((b) => b.id === selectedBranchId) ?? branches[0];
 
   const handleCopySchema = async () => {
     if (!schemaData?.schema) return;
-    await navigator.clipboard.writeText(schemaData.schema);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1800);
+    try {
+      await navigator.clipboard.writeText(schemaData.schema);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      setSchemaError('Gagal menyalin skema ke clipboard browser.');
+    }
   };
 
   const handleDownloadSchema = () => {
@@ -226,6 +236,10 @@ export function IntegrationsSchemaView({
 
   const requestAddBranchTab = () => {
     if (!requireToken()) return;
+    if (!selectedBranch) {
+      setWorkspaceError('Belum ada cabang toko yang tersedia.');
+      return;
+    }
     if (!spreadsheetId.trim()) {
       setWorkspaceError('Masukkan Spreadsheet ID atau buat Workbook Master terlebih dahulu.');
       return;
@@ -248,6 +262,10 @@ export function IntegrationsSchemaView({
 
   const requestPushStockToSheet = () => {
     if (!requireToken()) return;
+    if (!selectedBranch) {
+      setWorkspaceError('Belum ada cabang toko yang tersedia.');
+      return;
+    }
     if (!spreadsheetId.trim()) {
       setWorkspaceError('Masukkan Spreadsheet ID terlebih dahulu.');
       return;
@@ -307,6 +325,10 @@ export function IntegrationsSchemaView({
 
   const handlePullStockFromSheet = async () => {
     if (!requireToken()) return;
+    if (!selectedBranch) {
+      setWorkspaceError('Belum ada cabang toko yang tersedia.');
+      return;
+    }
     if (!spreadsheetId.trim()) {
       setWorkspaceError('Masukkan Spreadsheet ID terlebih dahulu.');
       return;
@@ -370,7 +392,7 @@ export function IntegrationsSchemaView({
   }, [pulledRows, selectedBranch, variants, stocks]);
 
   const requestApplyPulledDiffs = () => {
-    if (!onAdjustStock || pulledStockDiffs.length === 0) return;
+    if (!onAdjustStock || !selectedBranch || pulledStockDiffs.length === 0) return;
     setPendingConfirm({
       title: `Terapkan ${pulledStockDiffs.length} Selisih Stok dari Google Sheets?`,
       description: `Stok fisik di cabang ${selectedBranch.name} akan disesuaikan sesuai angka terbaru dari Google Sheets dan otomatis dicatat di Kartu Stok serta Jurnal Penyesuaian.`,

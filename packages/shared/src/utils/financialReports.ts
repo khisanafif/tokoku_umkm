@@ -44,37 +44,66 @@ export function filterItemsByDateRange<T>(
   if (preset === 'ALL') return items;
 
   const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const endOfToday = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate(),
+    23,
+    59,
+    59,
+    999
+  ).getTime();
   let minTs = -Infinity;
   let maxTs = Infinity;
 
+  const parseStrictLocalDate = (raw: string, endOfDay: boolean): number | null => {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw.trim());
+    if (!match) return null;
+    const y = Number(match[1]);
+    const m = Number(match[2]);
+    const d = Number(match[3]);
+    const dt = endOfDay
+      ? new Date(y, m - 1, d, 23, 59, 59, 999)
+      : new Date(y, m - 1, d, 0, 0, 0, 0);
+    if (dt.getFullYear() !== y || dt.getMonth() !== m - 1 || dt.getDate() !== d) {
+      return null;
+    }
+    return dt.getTime();
+  };
+
   if (preset === 'TODAY') {
     minTs = startOfToday;
+    maxTs = endOfToday;
   } else if (preset === '7D') {
-    minTs = startOfToday - 6 * 24 * 60 * 60 * 1000;
+    minTs = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6).getTime();
+    maxTs = endOfToday;
   } else if (preset === '30D') {
-    minTs = startOfToday - 29 * 24 * 60 * 60 * 1000;
+    minTs = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 29).getTime();
+    maxTs = endOfToday;
   } else if (preset === 'THIS_MONTH') {
     minTs = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+    maxTs = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59, 999).getTime();
   } else if (preset === 'LAST_MONTH') {
     minTs = new Date(now.getFullYear(), now.getMonth() - 1, 1).getTime();
     maxTs = new Date(now.getFullYear(), now.getMonth(), 1).getTime() - 1;
   } else if (preset === 'CUSTOM') {
-    if (customRange?.startDate) {
-      const [y, m, d] = customRange.startDate.split('-').map(Number);
-      if (y && m && d) {
-        minTs = new Date(y, m - 1, d, 0, 0, 0, 0).getTime();
-      }
+    if (customRange?.startDate?.trim()) {
+      const ts = parseStrictLocalDate(customRange.startDate, false);
+      if (ts === null) return [];
+      minTs = ts;
     }
-    if (customRange?.endDate) {
-      const [y, m, d] = customRange.endDate.split('-').map(Number);
-      if (y && m && d) {
-        maxTs = new Date(y, m - 1, d, 23, 59, 59, 999).getTime();
-      }
+    if (customRange?.endDate?.trim()) {
+      const ts = parseStrictLocalDate(customRange.endDate, true);
+      if (ts === null) return [];
+      maxTs = ts;
     }
   }
 
   return items.filter((item) => {
-    const parsed = Date.parse(getIsoDate(item));
+    const raw = getIsoDate(item);
+    const parsed = /^\d{4}-\d{2}-\d{2}$/.test(raw.trim())
+      ? (parseStrictLocalDate(raw, false) ?? Number.NaN)
+      : Date.parse(raw);
     return Number.isFinite(parsed) && parsed >= minTs && parsed <= maxTs;
   });
 }
@@ -283,7 +312,8 @@ export function buildBalanceSheetSummary(journals: JournalEntryItem[]): BalanceS
 
 function escapeCsvCell(value: string | number): string {
   const raw = String(value);
-  const safe = /^[=+\-@]/.test(raw) ? `'${raw}` : raw;
+  const isPureNumeric = /^-?\d+(\.\d+)?$/.test(raw);
+  const safe = !isPureNumeric && /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
   if (safe.includes(',') || safe.includes('"') || safe.includes('\n') || safe.includes('\r')) {
     return `"${safe.replace(/"/g, '""')}"`;
   }

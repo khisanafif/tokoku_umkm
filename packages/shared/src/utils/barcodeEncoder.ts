@@ -253,19 +253,20 @@ export function matchScannedVariant(
 ): { variant: ProductVariantItem; matchedBy: 'FACTORY_BARCODE' | 'INTERNAL_BARCODE' | 'SKU' | 'ID' } | null {
   const q = rawScan.trim().toLowerCase();
   if (!q) return null;
+  const activeVariants = variants.filter((v) => v.isActive !== false);
 
-  const byFactory = variants.find(
+  const byFactory = activeVariants.find(
     (v) => v.factoryBarcode && v.factoryBarcode.trim().toLowerCase() === q
   );
   if (byFactory) return { variant: byFactory, matchedBy: 'FACTORY_BARCODE' };
 
-  const byInternal = variants.find((v) => v.barcode.trim().toLowerCase() === q);
+  const byInternal = activeVariants.find((v) => v.barcode.trim().toLowerCase() === q);
   if (byInternal) return { variant: byInternal, matchedBy: 'INTERNAL_BARCODE' };
 
-  const bySku = variants.find((v) => v.sku.trim().toLowerCase() === q);
+  const bySku = activeVariants.find((v) => v.sku.trim().toLowerCase() === q);
   if (bySku) return { variant: bySku, matchedBy: 'SKU' };
 
-  const byId = variants.find(
+  const byId = activeVariants.find(
     (v) =>
       v.productId.trim().toLowerCase() === q ||
       v.id.trim().toLowerCase() === q
